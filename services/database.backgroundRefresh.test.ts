@@ -13,7 +13,7 @@ vi.mock('./supabase', async importOriginal => ({
   fetchEstimateSections: vi.fn(async () => ({ data: [], error: null })),
 }));
 
-import { loadEstimates, refreshOfflineWorkspace } from './database';
+import { loadEstimates, loadWorks, refreshOfflineWorkspace } from './database';
 import {
   closeIndexedDbCache,
   getCacheUserId,
@@ -22,7 +22,7 @@ import {
 } from './indexedDbCache';
 import { offlineQueue } from './offlineQueue';
 import { processOfflineQueue } from './offlineSync';
-import { fetchEstimateSections, fetchEstimates, fetchMaterials } from './supabase';
+import { fetchEstimateSections, fetchEstimates, fetchMaterials, fetchWorks } from './supabase';
 
 const USER = 'refresh-user';
 // A second identity: the refresh throttle is keyed per table+user and lives in
@@ -98,6 +98,17 @@ describe('background refresh with pending changes', () => {
   afterEach(async () => {
     await resetDatabases();
     vi.unstubAllGlobals();
+  });
+
+  it('distinguishes an unavailable works catalog from a confirmed empty offline snapshot for pricing', async () => {
+    vi.stubGlobal('navigator', { onLine: false });
+    await expect(loadWorks({ requireSnapshot: true })).rejects.toThrow();
+    vi.stubGlobal('navigator', { onLine: true });
+    vi.mocked(fetchWorks).mockResolvedValueOnce({ data: null, error: new Error('unavailable') });
+    await expect(loadWorks({ requireSnapshot: true })).rejects.toThrow();
+    await expect(loadWorks({ requireSnapshot: true })).resolves.toEqual([]);
+    vi.stubGlobal('navigator', { onLine: false });
+    await expect(loadWorks({ requireSnapshot: true })).resolves.toEqual([]);
   });
 
   it('refreshes a table around pending records without dropping them', async () => {

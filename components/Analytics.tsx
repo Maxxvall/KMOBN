@@ -9,6 +9,7 @@ import { getSectionLabel } from '../services/estimateSections';
 import { useOptionalEstimateSections } from '../contexts/EstimateSectionsContext';
 import { IconDocument, IconDocumentText, IconGraphUp, IconRuble, IconRuler, IconStar } from '@devigner-ui/icons';
 import { DateRangePicker } from './ui/date-range-picker';
+import { formatLocalDateRu as formatDateRu, localDayKey as dateKey, parseCalendarDate } from '../services/calendarDate';
 
 import {
     Bar,
@@ -95,18 +96,6 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 const formatRub = (value: number) => `${Math.round(value).toLocaleString('ru-RU')} ₽`;
 const formatSignedRub = (value: number) => `${value > 0 ? '+' : ''}${formatRub(value)}`;
 const formatSignedPercent = (value: number) => `${value > 0 ? '+' : ''}${value}%`;
-
-const dateKey = (input: string | Date) => {
-    const d = input instanceof Date ? input : new Date(input);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toISOString().slice(0, 10);
-};
-
-const formatDateRu = (isoDay: string) => {
-    const d = new Date(isoDay);
-    if (Number.isNaN(d.getTime())) return isoDay;
-    return d.toLocaleDateString('ru-RU');
-};
 
 const shiftMonths = (d: Date, months: number) => {
     const copy = new Date(d);
@@ -349,7 +338,7 @@ const EstimateDropdown: React.FC<{
                         <>
                             <div className="text-sm font-semibold text-text-primary truncate">{selected.estimateNumber}</div>
                             <div className="text-xs text-text-secondary truncate">
-                                {new Date(selected.date).toLocaleDateString('ru-RU')} • {formatRub(selected.total)} • {selected.client}
+                                {parseCalendarDate(selected.date).toLocaleDateString('ru-RU')} • {formatRub(selected.total)} • {selected.client}
                             </div>
                         </>
                     ) : (
@@ -391,7 +380,7 @@ const EstimateDropdown: React.FC<{
                             >
                                 <div className="text-sm font-semibold text-text-primary truncate">{o.estimateNumber}</div>
                                 <div className="text-xs text-text-secondary truncate">
-                                    {new Date(o.date).toLocaleDateString('ru-RU')} • {formatRub(o.total)} • {o.client}
+                                    {parseCalendarDate(o.date).toLocaleDateString('ru-RU')} • {formatRub(o.total)} • {o.client}
                                 </div>
                             </button>
                         ))}
@@ -521,7 +510,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
     const options: EstimateOption[] = useMemo(() => {
         return activeEstimates
             .slice()
-            .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+            .sort((a, b) => parseCalendarDate(b.date).getTime() - parseCalendarDate(a.date).getTime())
             .map(e => ({ id: e.id, estimateNumber: e.estimateNumber, client: e.client, date: e.date, total: e.total }));
     }, [activeEstimates]);
 
@@ -531,16 +520,17 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         if (!activeEstimates.length) return { start: null as Date | null, end: null as Date | null };
         const end = new Date(now);
         if (periodPreset === 'all' || periodPreset === 'custom') {
-            const min = activeEstimates
-                .map(e => new Date(e.date))
+            const dates = activeEstimates
+                .map(e => parseCalendarDate(e.date))
                 .filter(d => !Number.isNaN(d.getTime()))
-                .sort((a, b) => a.getTime() - b.getTime())[0] ?? new Date(now);
+                .sort((a, b) => a.getTime() - b.getTime());
+            const min = dates[0] ?? end;
             if (periodPreset === 'all') return { start: min, end };
-            // custom: границы из календаря (ISO); незаданная сторона — как у пресета «Всё».
-            const parsedFrom = customPeriodFrom ? new Date(`${customPeriodFrom}T00:00:00`) : null;
+            const parsedFrom = customPeriodFrom ? parseCalendarDate(customPeriodFrom) : null;
             const parsedTo = customPeriodTo ? new Date(`${customPeriodTo}T23:59:59.999`) : null;
             const start = parsedFrom && !Number.isNaN(parsedFrom.getTime()) ? parsedFrom : min;
-            return { start, end: parsedTo && !Number.isNaN(parsedTo.getTime()) ? parsedTo : end };
+            const unboundedEnd = new Date(Math.max(end.getTime(), dates.at(-1)?.getTime() ?? 0));
+            return { start, end: parsedTo && !Number.isNaN(parsedTo.getTime()) ? parsedTo : unboundedEnd };
         }
         const monthsBack = periodPreset === 'month' ? 1 : periodPreset === 'quarter' ? 3 : 12;
         return { start: shiftMonths(end, -monthsBack), end };
@@ -553,7 +543,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         const startMs = start.getTime();
         const endMs = end.getTime();
         return activeEstimates.filter(e => {
-            const d = new Date(e.date);
+            const d = parseCalendarDate(e.date);
             const ms = d.getTime();
             if (Number.isNaN(ms)) return false;
             return ms >= startMs && ms <= endMs;
@@ -650,7 +640,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
             const b = to.getTime();
             let sum = 0;
             activeEstimates.forEach(e => {
-                const d = new Date(e.date);
+                const d = parseCalendarDate(e.date);
                 const ms = d.getTime();
                 if (Number.isNaN(ms)) return;
                 if (ms < a || ms > b) return;
@@ -1514,7 +1504,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                                         <div className="mt-2 text-lg font-semibold text-text-primary truncate">{detailedComparison.est1.estimateNumber}</div>
                                         <div className="mt-1 text-sm text-text-secondary truncate">{detailedComparison.est1.client}</div>
                                         <div className="mt-4 text-2xl font-bold tabular-nums text-text-primary">{formatRub(comparisonAnalytics.total1)}</div>
-                                        <div className="mt-1 text-xs text-text-secondary">{new Date(detailedComparison.est1.date).toLocaleDateString('ru-RU')}</div>
+                                        <div className="mt-1 text-xs text-text-secondary">{parseCalendarDate(detailedComparison.est1.date).toLocaleDateString('ru-RU')}</div>
                                     </div>
 
                                     <div className="rounded-lg border border-border bg-background/60 p-5 flex flex-col justify-center text-center min-w-[240px]">
@@ -1544,7 +1534,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                                         <div className="mt-2 text-lg font-semibold text-text-primary truncate">{detailedComparison.est2.estimateNumber}</div>
                                         <div className="mt-1 text-sm text-text-secondary truncate">{detailedComparison.est2.client}</div>
                                         <div className="mt-4 text-2xl font-bold tabular-nums text-text-primary">{formatRub(comparisonAnalytics.total2)}</div>
-                                        <div className="mt-1 text-xs text-text-secondary">{new Date(detailedComparison.est2.date).toLocaleDateString('ru-RU')}</div>
+                                        <div className="mt-1 text-xs text-text-secondary">{parseCalendarDate(detailedComparison.est2.date).toLocaleDateString('ru-RU')}</div>
                                     </div>
                                 </div>
 

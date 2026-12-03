@@ -1,7 +1,8 @@
 import { useCallback, useRef } from 'react';
 import { addTemplate as addTemplateToDb, deleteEstimateById, deleteEstimates, deleteEstimatesByNumber, deleteTemplate as deleteTemplateFromDb, saveEstimates } from '../services/database';
 import { validateEstimate } from '../services/estimateValidation';
-import { Estimate, EstimateStatus, ProjectTemplate, View } from '../types';
+import { Estimate, ProjectTemplate } from '../types';
+import { createOperationId } from '../services/operationId';
 import { buildEstimateDuplicateDeletePlan, type EstimateDuplicateDeleteRequest } from '../services/estimateIntelligence';
 import { applyEstimateSave, setEstimateChainArchived } from '../services/estimateLifecycle';
 
@@ -9,153 +10,61 @@ type SaveMode = 'overwrite' | 'new';
 
 type UseEstimateCrudParams = {
   estimates: Estimate[];
-  goToView: (view: View) => void;
-  recalculateWorkPrices: (estimate: Estimate) => Estimate;
+  estimatesRef: React.RefObject<Estimate[]>;
   setEstimates: React.Dispatch<React.SetStateAction<Estimate[]>>;
   setTemplates: React.Dispatch<React.SetStateAction<ProjectTemplate[]>>;
-  setCurrentEstimate: React.Dispatch<React.SetStateAction<Estimate | null>>;
   setEditorValidationResult: React.Dispatch<React.SetStateAction<ReturnType<typeof validateEstimate> | null>>;
-  setEditorDirty: React.Dispatch<React.SetStateAction<boolean>>;
-  resetEditorDraft: () => void;
-  setShowSaveOptions: React.Dispatch<React.SetStateAction<boolean>>;
-  setShowUnsavedModal: React.Dispatch<React.SetStateAction<boolean>>;
-  setPendingView: React.Dispatch<React.SetStateAction<View | null>>;
-  setViewAfterSave: React.Dispatch<React.SetStateAction<View>>;
   setSync: React.Dispatch<React.SetStateAction<{ visible: boolean; message: string; type: 'success' | 'error' | 'info' }>>;
   showSyncStatus: (message: string, type: 'success' | 'error' | 'info', durationMs: number) => void;
 };
 
 export const useEstimateCrud = ({
   estimates,
-  goToView,
-  recalculateWorkPrices,
+  estimatesRef,
   setEstimates,
   setTemplates,
-  setCurrentEstimate,
   setEditorValidationResult,
-  setEditorDirty,
-  resetEditorDraft,
-  setShowSaveOptions,
-  setShowUnsavedModal,
-  setPendingView,
-  setViewAfterSave,
   setSync,
   showSyncStatus,
 }: UseEstimateCrudParams) => {
-  const estimatesRef = useRef(estimates);
-  estimatesRef.current = estimates;
-  // Single serialization chain for whole-table estimates writes: saves and
-  // archive flips must never interleave, or two versions can share a number.
+  // Number allocation, new versions and archiving all read the latest list inside this queue.
   const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const handleCreateNew = useCallback(() => {
-    setCurrentEstimate(null);
-    setEditorValidationResult(null);
-    setEditorDirty(false);
-    resetEditorDraft();
-    setPendingView(null);
-    setShowSaveOptions(false);
-    setShowUnsavedModal(false);
-    goToView(View.EDITOR);
-  }, [
-    setCurrentEstimate,
-    setEditorValidationResult,
-    setEditorDirty,
-    resetEditorDraft,
-    setPendingView,
-    setShowSaveOptions,
-    setShowUnsavedModal,
-    goToView,
-  ]);
 
-  const handleEdit = useCallback((estimate: Estimate) => {
-    let nextEstimate = estimate;
-    if (estimate.status === EstimateStatus.DRAFT && estimate.needsPriceUpdate) {
-      nextEstimate = recalculateWorkPrices(estimate);
-      setEstimates(prev => prev.map(item => item.id === estimate.id ? nextEstimate : item));
-    }
-    setCurrentEstimate(nextEstimate);
-    setEditorValidationResult(null);
-    setEditorDirty(false);
-    resetEditorDraft();
-    setPendingView(null);
-    setShowSaveOptions(false);
-    setShowUnsavedModal(false);
-    goToView(View.EDITOR);
-  }, [
-    recalculateWorkPrices,
-    setEstimates,
-    setCurrentEstimate,
-    setEditorValidationResult,
-    setEditorDirty,
-    resetEditorDraft,
-    setPendingView,
-    setShowSaveOptions,
-    setShowUnsavedModal,
-    goToView,
-  ]);
-
-  const handleSaveEstimate = useCallback((draft: Estimate, saveMode: SaveMode, afterSaveView: View = View.HISTORY, restoreFromArchive = true) => {
-    if (!draft) return;
-
+  const handleSaveEstimate = useCallback(async (draft: Estimate, saveMode: SaveMode, newChain: boolean, restoreFromArchive: boolean): Promise<boolean> => {
     const validation = validateEstimate(draft);
     if (validation.issues.length > 0) {
       setEditorValidationResult(validation);
-      setShowSaveOptions(false);
-      setShowUnsavedModal(false);
-      setPendingView(null);
-      goToView(View.EDITOR);
-
       alert(
         `Есть ошибки в смете:\n` +
         `Проблемных строк: ${validation.invalidItemIds.size}. Ошибок: ${validation.issues.length}.\n` +
         `Исправьте перед сохранением.`,
       );
-      return;
+      return false;
     }
 
-    // Serialize the whole-table write with archiving on the shared queue and
-    // read the freshest list at execution time — a save landing mid-archive
-    // (or a double click) must not mint two versions with the same number.
-    mutationQueueRef.current = mutationQueueRef.current
-      .catch(() => undefined)
-      .then(async () => {
-        const updatedEstimates = applyEstimateSave({
-          estimates: estimatesRef.current,
-          draft,
-          saveMode,
-          now: new Date().toISOString(),
-          newId: `sm-id-${Date.now()}`,
-          restoreFromArchive,
-        });
-
-        // Save directly to DB first, then update state — prevents cache event from overwriting stale data
-        await saveEstimates(updatedEstimates);
-        estimatesRef.current = updatedEstimates;
-        setEstimates(updatedEstimates);
-        setEditorDirty(false);
-        resetEditorDraft();
-        setShowSaveOptions(false);
-        setPendingView(null);
-        setShowUnsavedModal(false);
-        setViewAfterSave(View.HISTORY);
-        goToView(afterSaveView);
-      })
-      .catch((error) => {
-        console.error('Failed to save estimate to DB:', error);
-        showSyncStatus('Ошибка сохранения сметы в БД', 'error', 4000);
+    const write = mutationQueueRef.current.then(async () => {
+      const updatedEstimates = applyEstimateSave({
+        estimates: estimatesRef.current,
+        draft,
+        saveMode,
+        newChain,
+        now: new Date().toISOString(),
+        newId: `sm-id-${createOperationId()}`,
+        restoreFromArchive,
       });
-  }, [
-    goToView,
-    setEstimates,
-    setEditorValidationResult,
-    setShowSaveOptions,
-    setShowUnsavedModal,
-    setPendingView,
-    setEditorDirty,
-    resetEditorDraft,
-    setViewAfterSave,
-    showSyncStatus,
-  ]);
+      await saveEstimates(updatedEstimates);
+      setEstimates(updatedEstimates);
+    });
+    mutationQueueRef.current = write.catch(() => undefined);
+    try {
+      await write;
+      return true;
+    } catch (error) {
+      console.error('Failed to save estimate to DB:', error);
+      showSyncStatus('Ошибка сохранения сметы в БД', 'error', 4000);
+      return false;
+    }
+  }, [estimatesRef, setEstimates, setEditorValidationResult, showSyncStatus]);
 
   const handleSetArchived = useCallback((estimate: Estimate, archived: boolean) => {
     mutationQueueRef.current = mutationQueueRef.current
@@ -163,7 +72,6 @@ export const useEstimateCrud = ({
       .then(async () => {
         const updatedEstimates = setEstimateChainArchived(estimatesRef.current, estimate.estimateNumber, archived);
         await saveEstimates(updatedEstimates);
-        estimatesRef.current = updatedEstimates;
         setEstimates(updatedEstimates);
         showSyncStatus(
           archived ? 'Смета перемещена в архив и исключена из расчёта дома' : 'Смета возвращена в текущие',
@@ -175,7 +83,7 @@ export const useEstimateCrud = ({
         console.error('Failed to update estimate archive state:', error);
         setSync({ visible: true, message: 'Не удалось изменить архив', type: 'error' });
       });
-  }, [setEstimates, setSync, showSyncStatus]);
+  }, [estimatesRef, setEstimates, setSync, showSyncStatus]);
 
   const handleDeleteEstimate = useCallback(async (estimateToDelete: Estimate) => {
     if (!window.confirm(`Вы уверены, что хотите удалить смету №${estimateToDelete.estimateNumber} и все ее версии? Это действие необратимо.`)) return;
@@ -316,8 +224,6 @@ export const useEstimateCrud = ({
   }, [setTemplates]);
 
   return {
-    handleCreateNew,
-    handleEdit,
     handleSaveEstimate,
     handleDeleteEstimate,
     handleDeleteEstimateVersion,

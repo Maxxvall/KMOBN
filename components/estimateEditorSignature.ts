@@ -48,6 +48,7 @@ export const buildEstimateDirtySignature = (value: Estimate, document?: Estimate
 
     for (const item of value.items) {
         hash = hashText(hash, item.name);
+        hash = hashText(hash, item.note || '');
         hash = hashText(hash, item.unit);
         hash = hashNumber(hash, item.quantity || 0);
         hash = hashNumber(hash, item.price || 0);
@@ -55,6 +56,7 @@ export const buildEstimateDirtySignature = (value: Estimate, document?: Estimate
         hash = hashText(hash, item.category);
         hash = hashText(hash, item.subgroup || EstimateSubgroup.WORKS);
         hash = hashText(hash, item.catalogMaterialId || '');
+        hash = hashText(hash, item.catalogWorkId || '');
         hash = hashBoolean(hash, Boolean(item.isActualOnly));
         hash = hashText(hash, item.actual?.unit || '');
         hash = hashNumber(hash, item.actual?.quantity ?? 0);

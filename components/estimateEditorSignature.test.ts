@@ -41,6 +41,11 @@ describe('buildEstimateDirtySignature', () => {
         expect(buildEstimateDirtySignature(base)).toBe(buildEstimateDirtySignature(estimate([item()])));
     });
 
+    it('detects an edit made only to a row note or its linked work', () => {
+        expect(buildEstimateDirtySignature(estimate([item({ note: 'Два этапа' })]))).not.toBe(buildEstimateDirtySignature(base));
+        expect(buildEstimateDirtySignature(estimate([item({ catalogWorkId: 'work-2' })]))).not.toBe(buildEstimateDirtySignature(base));
+    });
+
     it('detects section-only reorders, while equivalent legacy snapshots stay clean', () => {
         const original = { ...base, selectedSections: [EstimateCategory.ROOF, EstimateCategory.WALLS] };
         const captured = { ...original, sectionSnapshot: [

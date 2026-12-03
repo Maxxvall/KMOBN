@@ -23,6 +23,63 @@ const launchApp = async (userDataDir: string, initialOffline: boolean): Promise<
   return { app, page };
 };
 
+const signIn = async (page: Page) => {
+  await page.getByRole('button', { name: 'Войти', exact: true }).first().click();
+  const loginDialog = page.getByRole('dialog');
+  await loginDialog.locator('input[autocomplete="email"]').fill('offline@example.test');
+  await loginDialog.locator('input[autocomplete="current-password"]').fill('password');
+  await loginDialog.getByRole('button', { name: 'Войти', exact: true }).click();
+  await expect(page.getByTestId('offline-readiness').filter({ visible: true })).toContainText('Офлайн готово');
+};
+
+const openDrawerSection = async (page: Page, name: string) => {
+  await page.getByRole('button', { name: 'Открыть меню', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Меню приложения' }).getByRole('button', { name, exact: true }).click();
+};
+
+test('keeps unsaved edits on cancel and opens the requested estimate after saving', async () => {
+  const mock = await startMockSupabaseServer();
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kmobn-electron-estimates-e2e-'));
+  let app: ElectronApplication | undefined;
+  try {
+    const launched = await launchApp(userDataDir, false);
+    app = launched.app;
+    const { page } = launched;
+    await signIn(page);
+    const runCommand = async (name: string) => {
+      await page.keyboard.press('Control+k');
+      const palette = page.getByRole('dialog', { name: 'Поиск и команды' });
+      await palette.getByRole('combobox').fill(name);
+      await palette.getByRole('option').first().click();
+    };
+    const client = page.getByPlaceholder('Имя клиента');
+    const name = 'Два проекта E2E';
+    await page.getByRole('button', { name: 'Создать смету', exact: true }).click();
+    await client.fill(name);
+    await runCommand('Клиент E2E');
+    await page.getByRole('button', { name: 'Отмена', exact: true }).click();
+    await expect(client).toHaveValue(name);
+    await runCommand('Клиент E2E');
+    await page.getByRole('button', { name: 'Сохранить изменения и продолжить' }).click();
+    await page.getByRole('button', { name: 'Сохранить изменения в v1' }).click();
+    await expect(client).toHaveValue('Клиент E2E');
+
+    await runCommand('Новая смета');
+    await client.fill(name);
+    await page.getByRole('button', { name: 'Сохранить смету', exact: true }).click();
+    await page.getByRole('button', { name: 'Сохранить изменения в v1' }).click();
+    await expect(page.getByRole('heading', { name: 'История смет' })).toBeVisible();
+    const rows = () => mock.rows.estimates.filter(row => row.payload?.client === name);
+    await expect.poll(() => rows().length).toBe(2);
+    expect(rows().map(row => row.payload?.version)).toEqual([1, 1]);
+    expect(new Set(rows().map(row => row.payload?.estimateNumber)).size).toBe(2);
+  } finally {
+    await app?.close().catch(() => undefined);
+    await mock.close();
+    await fs.rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
+  }
+});
+
 test('persists an offline material across Electron restart and syncs push before pull', async () => {
   const mock = await startMockSupabaseServer();
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kmobn-electron-e2e-'));
@@ -33,42 +90,36 @@ test('persists an offline material across Electron restart and syncs push before
     const first = await launchApp(userDataDir, false);
     firstApp = first.app;
 
-    await first.page.getByRole('button', { name: 'Войти', exact: true }).first().click();
-    const loginDialog = first.page.getByRole('dialog');
-    await loginDialog.locator('input[autocomplete="email"]').fill('offline@example.test');
-    await loginDialog.locator('input[autocomplete="current-password"]').fill('password');
-    await loginDialog.getByRole('button', { name: 'Войти', exact: true }).click();
-
-    await expect(first.page.getByTestId('offline-readiness').first()).toContainText('Офлайн готово');
+    await signIn(first.page);
     const initiallyFetched = new Set(
       mock.logs.filter(log => log.method === 'GET' && log.table && OFFLINE_TABLES.includes(log.table as typeof OFFLINE_TABLES[number])).map(log => log.table),
     );
     expect(initiallyFetched).toEqual(new Set(OFFLINE_TABLES));
 
-    await first.page.getByRole('button', { name: 'Материалы', exact: true }).first().click();
+    await openDrawerSection(first.page, 'Материалы');
     const backgroundSyncLogStart = mock.logs.length;
     await first.page.getByPlaceholder('Наименование материала').fill('Материал из фоновой синхронизации');
     await first.page.getByPlaceholder('Цена (₽)').fill('777');
     await first.page.getByRole('button', { name: 'Добавить', exact: true }).click();
     await expect(first.page.getByText('Материал из фоновой синхронизации', { exact: true }).first()).toBeVisible();
     await expect.poll(() => mock.logs.slice(backgroundSyncLogStart).some(log => log.method === 'POST' && log.table === 'materials')).toBe(true);
-    await expect(first.page.getByTestId('offline-readiness').first()).toContainText('Офлайн готово');
+    await expect(first.page.getByTestId('offline-readiness').filter({ visible: true })).toContainText('Офлайн готово');
     expect(mock.logs.slice(backgroundSyncLogStart).some(log => log.method === 'GET' && log.table && OFFLINE_TABLES.includes(log.table as typeof OFFLINE_TABLES[number]))).toBe(false);
 
     await first.app.context().setOffline(true);
-    await first.page.getByRole('button', { name: 'Материалы', exact: true }).first().click();
+    await openDrawerSection(first.page, 'Материалы');
     await first.page.getByPlaceholder('Наименование материала').fill('Материал из оффлайна');
     await first.page.getByPlaceholder('Цена (₽)').fill('1234');
     await first.page.getByRole('button', { name: 'Добавить', exact: true }).click();
     await expect(first.page.getByText('Материал из оффлайна', { exact: true }).first()).toBeVisible();
-    await expect(first.page.getByTestId('sync-pending-count')).toContainText('1');
+    await expect(first.page.getByTestId('sync-pending-count').filter({ visible: true })).toContainText('1');
 
     await first.app.close();
     firstApp = null;
 
     const second = await launchApp(userDataDir, true);
     secondApp = second.app;
-    await expect(second.page.getByRole('button', { name: 'Материалы', exact: true }).first()).toBeVisible();
+    await openDrawerSection(second.page, 'Материалы');
     const offlineSeedIds = await second.page.evaluate(async tables => {
       const database = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open('kmobn_indexeddb_cache');
@@ -86,17 +137,16 @@ test('persists an offline material across Electron restart and syncs push before
         ? ids.includes(mock.user.id)
         : ids.some(id => id.startsWith('seed-'))
     ))).toEqual(OFFLINE_TABLES.map(() => true));
-    await second.page.getByRole('button', { name: 'Материалы', exact: true }).first().click();
     await expect(second.page.getByText('Материал из оффлайна', { exact: true }).first()).toBeVisible();
-    await expect(second.page.getByTestId('sync-pending-count')).toContainText('1');
-    await expect(second.page.getByTestId('offline-readiness').first()).toContainText('Офлайн готово');
+    await expect(second.page.getByTestId('sync-pending-count').filter({ visible: true })).toContainText('1');
+    await expect(second.page.getByTestId('offline-readiness').filter({ visible: true })).toContainText('Офлайн готово');
 
     const reconnectLogStart = mock.logs.length;
     await second.app.context().setOffline(false);
 
     await expect.poll(() => mock.logs.slice(reconnectLogStart).some(log => log.method === 'POST' && log.table === 'materials')).toBe(true);
     await expect(second.page.getByTestId('sync-pending-count')).toHaveCount(0);
-    await expect(second.page.getByTestId('offline-readiness').first()).toContainText('Офлайн готово');
+    await expect(second.page.getByTestId('offline-readiness').filter({ visible: true })).toContainText('Офлайн готово');
     await expect(second.page.getByText(/Данные синхронизированы \(1\)/)).toBeVisible();
 
     const reconnectLogs = mock.logs.slice(reconnectLogStart);
@@ -123,16 +173,10 @@ test('persists empty engineering sections across an offline Electron restart and
     const first = await launchApp(userDataDir, false);
     firstApp = first.app;
 
-    await first.page.getByRole('button', { name: 'Войти', exact: true }).first().click();
-    const loginDialog = first.page.getByRole('dialog');
-    await loginDialog.locator('input[autocomplete="email"]').fill('offline@example.test');
-    await loginDialog.locator('input[autocomplete="current-password"]').fill('password');
-    await loginDialog.getByRole('button', { name: 'Войти', exact: true }).click();
-    await expect(first.page.getByTestId('offline-readiness').first()).toContainText('Офлайн готово');
+    await signIn(first.page);
 
     await first.app.context().setOffline(true);
-    await first.page.getByRole('button', { name: 'Открыть меню' }).click();
-    await first.page.getByRole('button', { name: 'Разделы смет', exact: true }).click();
+    await openDrawerSection(first.page, 'Разделы смет');
     await first.page.getByRole('button', { name: 'Добавить раздел', exact: true }).click();
     const sectionDialog = first.page.getByRole('dialog');
     await sectionDialog.getByLabel('Название').fill('Ландшафтные работы');
@@ -154,19 +198,18 @@ test('persists empty engineering sections across an offline Electron restart and
     const saveDialog = first.page.getByRole('dialog');
     await saveDialog.getByRole('button', { name: /Сохранить изменения/ }).click();
     await expect(first.page.getByText('Offline engineering sections', { exact: true }).first()).toBeVisible();
-    await expect(first.page.getByTestId('sync-pending-count')).toHaveText(/Локально: [1-9]\d*/);
+    await expect(first.page.getByTestId('sync-pending-count').filter({ visible: true })).toHaveText(/Локально:? [1-9]\d*/);
 
     await first.app.close();
     firstApp = null;
 
     const second = await launchApp(userDataDir, true);
     secondApp = second.app;
-    await second.page.getByRole('button', { name: 'Открыть меню' }).click();
-    await second.page.getByRole('button', { name: 'Разделы смет', exact: true }).click();
+    await openDrawerSection(second.page, 'Разделы смет');
     await expect(second.page.getByText('Ландшафтные работы', { exact: true })).toBeVisible();
     await second.page.getByRole('button', { name: 'Сметы', exact: true }).first().click();
-    await expect(second.page.getByText('Offline engineering sections', { exact: true }).first()).toBeVisible();
-    await second.page.getByRole('button', { name: 'Открыть', exact: true }).first().click();
+    const savedRow = second.page.getByRole('row').filter({ hasText: 'Offline engineering sections' });
+    await savedRow.getByRole('button', { name: 'Открыть смету', exact: true }).click();
     await expect(second.page.getByRole('heading', { name: /Водоснабжение\/Сантехника/ })).toBeVisible();
     await expect(second.page.getByRole('heading', { name: /Канализация/ })).toBeVisible();
     await expect(second.page.getByRole('heading', { name: /Ландшафтные работы/ })).toBeVisible();

@@ -339,6 +339,7 @@ const refreshCacheInBackground = async <T extends { id: string }>(
 const readTableCached = async <T extends { id: string }>(
   key: CacheTableKey,
   fetcher: (userId: string) => Promise<{ data: unknown[] | null; error: unknown }>,
+  { requireSnapshot = false } = {},
 ): Promise<T[]> => {
   const userId = getWorkspaceUserId();
   const cacheUserId = getCacheUserId(userId);
@@ -362,6 +363,7 @@ const readTableCached = async <T extends { id: string }>(
   }
 
   if (!canFetch || pending.length > 0) {
+    if (requireSnapshot) throw new Error('Локальный снимок каталога недоступен');
     return limitedCached;
   }
 
@@ -369,6 +371,7 @@ const readTableCached = async <T extends { id: string }>(
   const refreshGeneration = getMutationGeneration(refreshKey);
   const { data, error } = await fetcher(userId as string);
   if (error) {
+    if (requireSnapshot) throw error;
     console.error(`[DB:${key}] Supabase fetch error:`, error);
     return limitedCached;
   }
@@ -599,7 +602,8 @@ export const saveWorks = async (works: Work[]): Promise<void> => {
   await saveLocalRecords('works', works);
 };
 
-export const loadWorks = async (): Promise<Work[]> => readTableCached<Work>('works', fetchWorks);
+export const loadWorks = async (options?: { requireSnapshot?: boolean }): Promise<Work[]> =>
+  readTableCached<Work>('works', fetchWorks, options);
 
 export const addWork = (work: Work) => addOrUpdateRecord('works', work);
 export const updateWork = (work: Work) => addOrUpdateRecord('works', work);

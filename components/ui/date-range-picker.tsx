@@ -1,6 +1,7 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { IconArrowLeft, IconArrowRight, IconCalendar, IconChevronDown } from '@devigner-ui/icons';
+import { formatLocalDateRu as formatRuDate, localDayKey as toISODate, parseCalendarDate } from '../../services/calendarDate';
 
 // Adapted from the devignerui "date-range-picker" recipe for this project's
 // dark theme (R05.1): full month calendar with range preview before commit and
@@ -25,20 +26,9 @@ const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'] as con
 const MONTHS_NOMINATIVE = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'] as const;
 const MONTHS_GENITIVE = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'] as const;
 
-const pad2 = (value: number): string => String(value).padStart(2, '0');
-
-const toISODate = (date: Date): string => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-
 const parseISODate = (value: string): Date | null => {
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-    if (!match) return null;
-    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    const date = parseCalendarDate(value);
     return Number.isNaN(date.getTime()) ? null : date;
-};
-
-const formatRuDate = (value: string): string => {
-    const date = parseISODate(value);
-    return date ? `${pad2(date.getDate())}.${pad2(date.getMonth() + 1)}.${date.getFullYear()}` : value;
 };
 
 const addDays = (iso: string, days: number): string => {
@@ -192,7 +182,7 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
         ? `${formatRuDate(from)} – ${formatRuDate(to)}`
         : from
             ? `с ${formatRuDate(from)}`
-            : 'Все даты';
+            : to ? `по ${formatRuDate(to)}` : 'Все даты';
     const activePresetId = PRESETS.find((preset) => {
         const range = buildPresetRange(preset.id);
         return range.from === draft.from && range.to === draft.to;

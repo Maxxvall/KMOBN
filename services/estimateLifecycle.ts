@@ -1,4 +1,5 @@
 import { Estimate, EstimateStatus } from '../types';
+import { generateEstimateNumber } from './estimateNumber';
 
 const LEGACY_ARCHIVED_STATUS = 'В архиве';
 
@@ -59,6 +60,7 @@ type ApplyEstimateSaveInput = {
     saveMode: EstimateSaveMode;
     now: string;
     newId: string;
+    newChain?: boolean;
     restoreFromArchive?: boolean;
 };
 
@@ -68,8 +70,25 @@ export const applyEstimateSave = ({
     saveMode,
     now,
     newId,
+    newChain = false,
     restoreFromArchive = true,
 }: ApplyEstimateSaveInput): Estimate[] => {
+    if (newChain) {
+        const savedAt = new Date(now);
+        const numbers = estimates.map(item => String(item.estimateNumber));
+        const proposed = draft.estimateNumber;
+        const keepNumber = proposed && !/^SM-\d{4}-\.\.\.$/.test(proposed) && !numbers.includes(proposed);
+        return [...estimates, {
+            ...draft,
+            id: !draft.id.startsWith('sm-temp-') && !estimates.some(item => item.id === draft.id) ? draft.id : newId,
+            estimateNumber: keepNumber ? proposed : generateEstimateNumber(numbers, savedAt),
+            version: 1,
+            parentId: undefined,
+            date: now,
+            updated_at: now,
+            sortOrder: draft.sortOrder ?? savedAt.getTime(),
+        }];
+    }
     const chain = estimates.filter(item => item.estimateNumber === draft.estimateNumber);
     const latest = chain.reduce<Estimate | null>((best, item) => !best || item.version > best.version ? item : best, null);
     const maxVersion = chain.reduce((max, item) => Math.max(max, item.version), 0);

@@ -137,7 +137,7 @@ async function initAutoUpdater() {
 function createWindow() {
   const distPath = getDistPath();
   const indexPath = path.join(distPath, 'index.html');
-  const iconPath = path.join(__dirname, '../public/icon.png');
+  const iconPath = path.join(distPath, 'icon.png');
 
   log('=== Creating window ===');
   log('Index exists:', fs.existsSync(indexPath));

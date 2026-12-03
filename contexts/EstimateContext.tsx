@@ -5,13 +5,14 @@ import type { EstimateDuplicateDeleteRequest } from '../services/estimateIntelli
 
 type EstimateActions = {
   onCreateNew?: () => void;
+  onCreateFromDraft?: (draft: Estimate) => void;
   onEdit?: (estimate: Estimate) => void;
   onDelete?: (estimate: Estimate) => void;
   onDeleteVersion?: (estimate: Estimate) => void;
   onDeleteVersionDuplicates?: (requests: EstimateDuplicateDeleteRequest[]) => Promise<number>;
   onSetArchived?: (estimate: Estimate, archived: boolean) => void;
   onGeneratePdf?: (estimate: Estimate) => void;
-  onRequestSave?: (estimate: Estimate) => void;
+  onRequestSave?: () => void;
   onDraftChange?: (estimate: Estimate) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onSaveAsTemplate?: (estimate: Estimate) => void;

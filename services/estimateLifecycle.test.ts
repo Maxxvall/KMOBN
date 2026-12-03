@@ -18,6 +18,22 @@ const estimate = (overrides: Partial<Estimate> & Pick<Estimate, 'id' | 'version'
 describe('applyEstimateSave updated_at', () => {
     const NOW = '2026-07-14T10:00:00.000Z';
 
+    it('assigns independent new drafts permanent numbers inside the save, including a house draft', () => {
+        const draft = estimate({ id: 'sm-temp-1', version: 1, estimateNumber: 'SM-2026-...' });
+        const first = applyEstimateSave({ estimates: [], draft, saveMode: 'new', now: NOW, newId: 'first', newChain: true });
+        const second = applyEstimateSave({ estimates: first, draft, saveMode: 'overwrite', now: NOW, newId: 'second', newChain: true });
+        const house = { ...draft, id: 'house', estimateNumber: 'ДОМ-100' };
+        const third = applyEstimateSave({ estimates: second, draft: house, saveMode: 'new', now: NOW, newId: 'unused', newChain: true });
+        const result = applyEstimateSave({ estimates: third, draft: house, saveMode: 'overwrite', now: NOW, newId: 'another-house', newChain: true });
+        expect(result.map(item => [item.id, item.version])).toEqual([['first', 1], ['second', 1], ['house', 1], ['another-house', 1]]);
+        expect(result.map(item => item.estimateNumber)).toEqual([
+            expect.stringMatching(/^SM-2026-001-/),
+            expect.stringMatching(/^SM-2026-002-/),
+            'ДОМ-100',
+            expect.stringMatching(/^SM-2026-003-/),
+        ]);
+    });
+
     it('stamps updated_at = date = now in both overwrite branches', () => {
         const createdChain = applyEstimateSave({
             estimates: [],

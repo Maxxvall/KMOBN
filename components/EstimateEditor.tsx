@@ -1,5 +1,5 @@
 import { resolveSaveLabelIds } from '../services/estimateLabels';
-import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import { BoardMoisture, Estimate, EstimateItem, EstimateStatus, GenerationParams, EstimateCategory, EstimateSubgroup, Material, Work, WorkBundle, SectionId, normalizeKey, safeNumber } from '../types';
 import { ESTIMATE_CATEGORIES } from '../types';
@@ -20,7 +20,6 @@ import AddEstimateItemModal from './AddEstimateItemModal';
 import { aiAutocomplete, analyzeMissingItems, applySmartPackagingRules, sanitizeQuantities } from '../services/openRouterService';
 import { hasOpenRouterKey } from '../services/aiConfig';
 import { maybeRecordCorrectionFromSession } from '../services/aiLearning';
-import { generateEstimateNumber } from '../services/estimateNumber';
 import { useOptionalEstimateContext } from '../contexts/EstimateContext';
 import { useOptionalCatalogContext } from '../contexts/CatalogContext';
 import { useOptionalSubscriptionContext } from '../contexts/SubscriptionContext';
@@ -145,7 +144,50 @@ const cancelNonUrgentTask = (handle?: NonUrgentTaskHandle): void => {
     clearTimeout(handle.id);
 };
 
-const EstimateEditor: React.FC = () => {
+type NumericField = 'quantity' | 'price';
+type NumericDraft = { itemId: string; field: NumericField; value: string; actual: boolean };
+
+export interface EstimateEditorHandle {
+    flushDraft(): void;
+    prepareSave(): Estimate | null;
+}
+
+const changeActualField = (estimate: Estimate, itemId: string, field: 'unit' | NumericField | 'note', value: string | number): Estimate => {
+    const items = estimate.items.map(item => {
+        if (item.id !== itemId) return item;
+        const actual = { ...item.actual, updatedAt: new Date().toISOString(), source: 'manual' as const };
+        if (field === 'quantity' || field === 'price') {
+            actual[field] = value === '' ? null : Number(value) || 0;
+        } else {
+            actual[field] = String(value);
+        }
+        const updated = { ...item, actual };
+        const total = calculateActualItemTotal(updated);
+        if (total !== null) actual.total = total;
+        return updated;
+    });
+    return {
+        ...estimate, items,
+        houseExecutionStatus: estimate.houseExecutionStatus === 'actual-verified' ? 'completed' : estimate.houseExecutionStatus,
+        houseActualVerifiedAt: estimate.houseExecutionStatus === 'actual-verified' ? undefined : estimate.houseActualVerifiedAt,
+    };
+};
+
+const applyNumericDraft = (estimate: Estimate, draft: NumericDraft | null): Estimate => {
+    if (!draft) return estimate;
+    const item = estimate.items.find(row => row.id === draft.itemId);
+    if (!item) return estimate;
+    const previous = draft.actual ? item.actual?.[draft.field] : item[draft.field];
+    const value = safeNumber(draft.value, previous ?? 0);
+    if (value === previous) return estimate;
+    if (draft.actual) return changeActualField(estimate, item.id, draft.field, value);
+    const updated = { ...item, [draft.field]: value };
+    updated.total = (updated.quantity || 0) * (updated.price || 0);
+    const items = estimate.items.map(row => row === item ? updated : row);
+    return { ...estimate, items, total: calculateEstimateTotal(items) };
+};
+
+const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ ref }) => {
     const estimateContext = useOptionalEstimateContext();
     const catalogContext = useOptionalCatalogContext();
     const subscriptionContext = useOptionalSubscriptionContext();
@@ -189,28 +231,25 @@ const EstimateEditor: React.FC = () => {
     const sectionsDocument = sectionsContext?.document;
     const sectionsDocumentRef = useRef(sectionsDocument);
     sectionsDocumentRef.current = sectionsDocument;
-    // Capture the old visible order before an operation introduces or removes categories.
-    const setEstimate = useCallback((update: React.SetStateAction<Estimate>) => {
-        setEstimateState(previous => {
-            const sectionsDocument = sectionsDocumentRef.current;
-            const next = typeof update === 'function' ? update(previous) : update;
-            if (next === previous) return previous;
-            if (next.items === previous.items && next.selectedSections === previous.selectedSections) return next;
-            const before = getEstimateCategories(previous.items, previous.selectedSections, previous.sectionSnapshot, sectionsDocument);
-            const present = new Set([...(next.selectedSections ?? []), ...next.items.map(item => item.category)]);
-            if (before.length === present.size && before.every(id => present.has(id))) return next;
-            const candidate = { ...next, sectionSnapshot: preserveEstimateSectionSnapshot(previous, sectionsDocument) };
-            return setEstimateSectionOrder(candidate,
-                getEstimateCategories(candidate.items, candidate.selectedSections, candidate.sectionSnapshot, sectionsDocument), sectionsDocument);
-        });
-    }, []);
     const estimateRef = useRef(estimate);
-    useEffect(() => {
-        setEstimateState(baselineEstimate);
-    }, [baselineEstimate]);
-    useEffect(() => {
-        estimateRef.current = estimate;
-    }, [estimate]);
+    // Keep a synchronous snapshot for commands invoked immediately after an input event.
+    const setEstimate = useCallback((update: React.SetStateAction<Estimate>) => {
+        const previous = estimateRef.current;
+        let next = typeof update === 'function' ? update(previous) : update;
+        if (next === previous) return;
+        if (next.items !== previous.items || next.selectedSections !== previous.selectedSections) {
+            const document = sectionsDocumentRef.current;
+            const before = getEstimateCategories(previous.items, previous.selectedSections, previous.sectionSnapshot, document);
+            const present = new Set([...(next.selectedSections ?? []), ...next.items.map(item => item.category)]);
+            if (before.length !== present.size || !before.every(id => present.has(id))) {
+                const candidate = { ...next, sectionSnapshot: preserveEstimateSectionSnapshot(previous, document) };
+                next = setEstimateSectionOrder(candidate,
+                    getEstimateCategories(candidate.items, candidate.selectedSections, candidate.sectionSnapshot, document), document);
+            }
+        }
+        estimateRef.current = next;
+        setEstimateState(next);
+    }, []);
     const [genParams, setGenParams] = useState<GenerationParams>({
         area: 120,
         projectTemplateId: '3',
@@ -240,13 +279,10 @@ const EstimateEditor: React.FC = () => {
     const [pasteTargetCategory, setPasteTargetCategory] = useState<SectionId>(EstimateCategory.FOUNDATION);
     const [boardSwitchTarget, setBoardSwitchTarget] = useState<BoardMoisture | null>(null);
     const [boardSwitchNotice, setBoardSwitchNotice] = useState<string | null>(null);
-    // Draft strings for quantity/price inputs (key "itemId:field"): the user
-    // can type "0." or "2,5" freely; the value reaches the item only on
-    // blur/Enter, parsed through safeNumber.
-    const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>({});
-    useEffect(() => {
-        setNumericDrafts({});
-    }, [baselineEstimate]);
+    // The focused input keeps its literal text until blur or Enter, including "0." and "2,5".
+    const [numericDraft, setNumericDraft] = useState<NumericDraft | null>(null);
+    const numericDraftRef = useRef<NumericDraft | null>(null);
+    const readDraft = useCallback(() => applyNumericDraft(estimateRef.current, numericDraftRef.current), []);
     // Only the active layout variant (desktop table OR mobile cards) mounts.
     const isDesktop = useMediaQuery('(min-width: 768px)');
     const visibleCategories = useMemo(
@@ -361,11 +397,14 @@ const EstimateEditor: React.FC = () => {
     };
 
     const baselineSnapshot = useMemo(() => buildEstimateDirtySignature(baselineEstimate, sectionsDocument), [baselineEstimate, sectionsDocument]);
-    useEffect(() => {
-        const currentSnapshot = buildEstimateDirtySignature(estimate, sectionsDocument);
-        const dirty = currentSnapshot !== baselineSnapshot;
+    const reportedDirty = useRef(false);
+    useLayoutEffect(() => {
+        const current = applyNumericDraft(estimate, numericDraft);
+        const dirty = buildEstimateDirtySignature(current, sectionsDocument) !== baselineSnapshot;
+        if (reportedDirty.current === dirty) return;
+        reportedDirty.current = dirty;
         onDirtyChangeAction?.(dirty);
-    }, [baselineSnapshot, estimate, onDirtyChangeAction, sectionsDocument]);
+    }, [baselineSnapshot, estimate, numericDraft, onDirtyChangeAction, sectionsDocument]);
 
     // The draft push to App is debounced (300ms): every keystroke used to
     // re-render the whole app tree. The local estimate state stays instant.
@@ -644,89 +683,38 @@ const EstimateEditor: React.FC = () => {
 
     const actualSummary = useMemo(() => calculateActualSummary(estimate), [estimate]);
 
-    // Update a single field on an item (safe: uses prev state)
-    const updateItem = (itemId: string, field: keyof EstimateItem, value: string | number) => {
+    const updateItem = (itemId: string, field: 'name' | 'unit' | 'note', value: string) => {
         setEstimate(prev => {
-            const newItems = prev.items.map(item => {
-                if (item.id === itemId) {
-                    const updatedItem = { ...item } as any;
-                    if (field === 'quantity' || field === 'price') {
-                        const numValue = Number(value) || 0;
-                        updatedItem[field] = numValue;
-                        updatedItem.total = (updatedItem.quantity || 0) * (updatedItem.price || 0);
-                    } else {
-                        updatedItem[field] = String(value);
-                        if (field === 'name') {
-                            delete updatedItem.catalogWorkId;
-                            delete updatedItem.catalogMaterialId;
-                        }
-                    }
-                    return updatedItem as EstimateItem;
+            const items = prev.items.map(item => {
+                if (item.id !== itemId) return item;
+                const updated = { ...item, [field]: value };
+                if (field === 'name') {
+                    delete updated.catalogWorkId;
+                    delete updated.catalogMaterialId;
                 }
-                return item;
+                return updated;
             });
-            return { ...prev, items: newItems, total: calculateEstimateTotal(newItems) };
+            return { ...prev, items, total: calculateEstimateTotal(items) };
         });
     };
 
-    // Numeric input drafts: while the user types, only the draft string
-    // changes ("0." or "2,5" survive); the parsed number reaches the item on
-    // blur/Enter. Garbage falls back to the last committed value instead of
-    // corrupting the row. Programmatic paths keep writing numbers directly.
-    const numericDraftKey = (itemId: string, field: 'quantity' | 'price') => `${itemId}:${field}`;
-
-    const getNumericDraftValue = (item: EstimateItem, field: 'quantity' | 'price'): string => {
-        const draft = numericDrafts[numericDraftKey(item.id, field)];
-        return draft !== undefined ? draft : String(item[field] ?? '');
+    const getNumericDraftValue = (item: EstimateItem, field: NumericField, actual = false): string => {
+        if (numericDraft?.itemId === item.id && numericDraft.field === field && numericDraft.actual === actual) return numericDraft.value;
+        return String((actual ? item.actual?.[field] : item[field]) ?? '');
     };
 
-    const handleNumericDraftChange = (itemId: string, field: 'quantity' | 'price', value: string) => {
-        setNumericDrafts(prev => ({ ...prev, [numericDraftKey(itemId, field)]: value }));
+    const handleNumericDraftChange = (itemId: string, field: NumericField, value: string, actual = false) => {
+        const draft = { itemId, field, value, actual };
+        numericDraftRef.current = draft;
+        setNumericDraft(draft);
     };
 
-    const commitNumericDraft = (item: EstimateItem, field: 'quantity' | 'price', rawValue: string) => {
-        const key = numericDraftKey(item.id, field);
-        setNumericDrafts(prev => {
-            if (!(key in prev)) return prev;
-            const next = { ...prev };
-            delete next[key];
-            return next;
-        });
-        const parsed = safeNumber(rawValue, item[field]);
-        if (parsed !== item[field]) {
-            updateItem(item.id, field, parsed);
-        }
-    };
-
-    // Same draft mechanism for the actual (fact) quantity/price inputs: while
-    // typing, only the draft string changes; the parsed number reaches
-    // item.actual on blur/Enter via updateActualItem. Empty input parses to 0,
-    // garbage falls back to the last committed actual value.
-    const actualDraftKey = (itemId: string, field: 'quantity' | 'price') => `${itemId}:actual:${field}`;
-
-    const getActualDraftValue = (item: EstimateItem, field: 'quantity' | 'price'): string => {
-        const draft = numericDrafts[actualDraftKey(item.id, field)];
-        return draft !== undefined ? draft : String(item.actual?.[field] ?? '');
-    };
-
-    const handleActualDraftChange = (itemId: string, field: 'quantity' | 'price', value: string) => {
-        setNumericDrafts(prev => ({ ...prev, [actualDraftKey(itemId, field)]: value }));
-    };
-
-    const commitActualDraft = (item: EstimateItem, field: 'quantity' | 'price', rawValue: string) => {
-        const key = actualDraftKey(item.id, field);
-        if (!(key in numericDrafts)) return;
-        setNumericDrafts(prev => {
-            if (!(key in prev)) return prev;
-            const next = { ...prev };
-            delete next[key];
-            return next;
-        });
-        const current = item.actual?.[field];
-        const parsed = safeNumber(rawValue, typeof current === 'number' ? current : 0);
-        if (parsed !== current) {
-            updateActualItem(item.id, field, parsed);
-        }
+    const commitNumericDraft = () => {
+        const draft = numericDraftRef.current;
+        if (!draft) return;
+        numericDraftRef.current = null;
+        setNumericDraft(null);
+        setEstimate(previous => applyNumericDraft(previous, draft));
     };
 
     // Update multiple fields on an item atomically
@@ -744,37 +732,8 @@ const EstimateEditor: React.FC = () => {
         });
     };
 
-    const updateActualItem = (itemId: string, field: 'unit' | 'quantity' | 'price' | 'note', value: string | number) => {
-        setEstimate(prev => {
-            const newItems = prev.items.map(item => {
-                if (item.id !== itemId) return item;
-                const actual = { ...item.actual };
-                if (field === 'quantity' || field === 'price') {
-                    actual[field] = value === '' ? null : Number(value) || 0;
-                } else {
-                    actual[field] = String(value);
-                }
-                const nextItem: EstimateItem = {
-                    ...item,
-                    actual: {
-                        ...actual,
-                        updatedAt: new Date().toISOString(),
-                        source: 'manual',
-                    },
-                };
-                const actualTotal = calculateActualItemTotal(nextItem);
-                if (actualTotal !== null) {
-                    nextItem.actual = { ...nextItem.actual, total: actualTotal };
-                }
-                return nextItem;
-            });
-            return {
-                ...prev,
-                items: newItems,
-                houseExecutionStatus: prev.houseExecutionStatus === 'actual-verified' ? 'completed' : prev.houseExecutionStatus,
-                houseActualVerifiedAt: prev.houseExecutionStatus === 'actual-verified' ? undefined : prev.houseActualVerifiedAt,
-            };
-        });
+    const updateActualItem = (itemId: string, field: 'unit' | 'note', value: string) => {
+        setEstimate(previous => changeActualField(previous, itemId, field, value));
     };
 
     const copyAllPlanToActual = () => {
@@ -1428,21 +1387,14 @@ const EstimateEditor: React.FC = () => {
         setQuickBundleNotice(`Компонент "${name}" сохранён.`);
     }, [catalogContext, quickBundleDraftItems, quickBundleLinkedItems.length, quickBundleName, quickBundleWork, resetQuickBundleDraft]);
 
-    const handleSave = () => {
-        if (!estimate.client) {
+    const prepareSave = (): Estimate | null => {
+        const draft = readDraft();
+        if (!draft.client.trim()) {
             alert("Пожалуйста, укажите имя клиента.");
-            return;
+            return null;
         }
-        // Пока справочник меток грузится или загрузка упала, labelIds не пересчитываем —
-        // фильтрация по неполному справочнику стёрла бы пользовательские метки.
         const sectionsCatalogReady = Boolean(sectionsContext) && !sectionsContext?.isLoading && !sectionsContext?.error;
-        const finalEstimate = {
-            ...estimate,
-            labelIds: resolveSaveLabelIds(estimate, sectionsDocument, sectionsCatalogReady),
-            id: initialEstimateValue ? estimate.id : `sm-id-${Date.now()}`,
-            estimateNumber: initialEstimateValue ? estimate.estimateNumber : generateEstimateNumber(allEstimatesValue.map(item => item.estimateNumber), new Date()),
-            sortOrder: initialEstimateValue ? estimate.sortOrder : (estimate.sortOrder ?? Date.now()),
-        };
+        const finalEstimate = { ...draft, labelIds: resolveSaveLabelIds(draft, sectionsDocument, sectionsCatalogReady) };
 
         // Learning: record user corrections vs last AI baseline (if any)
         if (aiSessionRef.current) {
@@ -1459,9 +1411,13 @@ const EstimateEditor: React.FC = () => {
             }
         }
 
-        setEstimate(finalEstimate);
-        onRequestSaveAction?.(finalEstimate);
+        return finalEstimate;
     };
+
+    useImperativeHandle(ref, () => ({
+        flushDraft: () => onDraftChangeActionRef.current?.(readDraft()),
+        prepareSave,
+    }));
 
     const getPreviousVersion = (): Estimate | undefined => {
         if (!initialEstimateValue) return undefined;
@@ -1602,7 +1558,7 @@ const EstimateEditor: React.FC = () => {
                     showActuals={showActuals}
                     setShowActuals={setShowActuals}
                     subgroupTotals={subgroupTotals}
-                    handleSave={handleSave}
+                    handleSave={() => onRequestSaveAction?.()}
                 />
 
                 {boardSwitchNotice && (
@@ -2007,7 +1963,7 @@ const EstimateEditor: React.FC = () => {
                                                                             inputMode="decimal"
                                                                             value={getNumericDraftValue(item, 'quantity')}
                                                                             onChange={e => handleNumericDraftChange(item.id, 'quantity', e.target.value)}
-                                                                            onBlur={e => commitNumericDraft(item, 'quantity', e.currentTarget.value)}
+                                                                            onBlur={commitNumericDraft}
                                                                             onKeyDown={e => { if (e.key === 'Enter') { (e.currentTarget as HTMLInputElement).blur(); } }}
                                                                             className={getFieldClass(item.id, 'quantity', inputStyles + " text-right text-sm")}
                                                                         />
@@ -2019,7 +1975,7 @@ const EstimateEditor: React.FC = () => {
                                                                                 inputMode="decimal"
                                                                                 value={getNumericDraftValue(item, 'price')}
                                                                                 onChange={e => handleNumericDraftChange(item.id, 'price', e.target.value)}
-                                                                                onBlur={e => commitNumericDraft(item, 'price', e.currentTarget.value)}
+                                                                                onBlur={commitNumericDraft}
                                                                                 onKeyDown={e => { if (e.key === 'Enter') { (e.currentTarget as HTMLInputElement).blur(); } }}
                                                                                 className={getFieldClass(item.id, 'price', inputStyles + " min-w-0 flex-1 text-right text-sm")}
                                                                             />
@@ -2043,9 +1999,9 @@ const EstimateEditor: React.FC = () => {
                                                                                 <input
                                                                                     type="text"
                                                                                     inputMode="decimal"
-                                                                                    value={getActualDraftValue(item, 'quantity')}
-                                                                                    onChange={e => handleActualDraftChange(item.id, 'quantity', e.target.value)}
-                                                                                    onBlur={e => commitActualDraft(item, 'quantity', e.currentTarget.value)}
+                                                                                    value={getNumericDraftValue(item, 'quantity', true)}
+                                                                                    onChange={e => handleNumericDraftChange(item.id, 'quantity', e.target.value, true)}
+                                                                                    onBlur={commitNumericDraft}
                                                                                     onKeyDown={e => { if (e.key === 'Enter') { (e.currentTarget as HTMLInputElement).blur(); } }}
                                                                                     className={inputStyles + " text-right text-sm"}
                                                                                 />
@@ -2054,9 +2010,9 @@ const EstimateEditor: React.FC = () => {
                                                                                 <input
                                                                                     type="text"
                                                                                     inputMode="decimal"
-                                                                                    value={getActualDraftValue(item, 'price')}
-                                                                                    onChange={e => handleActualDraftChange(item.id, 'price', e.target.value)}
-                                                                                    onBlur={e => commitActualDraft(item, 'price', e.currentTarget.value)}
+                                                                                    value={getNumericDraftValue(item, 'price', true)}
+                                                                                    onChange={e => handleNumericDraftChange(item.id, 'price', e.target.value, true)}
+                                                                                    onBlur={commitNumericDraft}
                                                                                     onKeyDown={e => { if (e.key === 'Enter') { (e.currentTarget as HTMLInputElement).blur(); } }}
                                                                                     className={inputStyles + " text-right text-sm"}
                                                                                 />
@@ -2210,7 +2166,7 @@ const EstimateEditor: React.FC = () => {
                                                                             inputMode="decimal"
                                                                             value={getNumericDraftValue(item, 'quantity')}
                                                                             onChange={e => handleNumericDraftChange(item.id, 'quantity', e.target.value)}
-                                                                            onBlur={e => commitNumericDraft(item, 'quantity', e.currentTarget.value)}
+                                                                            onBlur={commitNumericDraft}
                                                                             onKeyDown={e => { if (e.key === 'Enter') { (e.currentTarget as HTMLInputElement).blur(); } }}
                                                                             className={getFieldClass(item.id, 'quantity', mobileFieldStyles + " text-right")}
                                                                         />
@@ -2223,7 +2179,7 @@ const EstimateEditor: React.FC = () => {
                                                                                 inputMode="decimal"
                                                                                 value={getNumericDraftValue(item, 'price')}
                                                                                 onChange={e => handleNumericDraftChange(item.id, 'price', e.target.value)}
-                                                                                onBlur={e => commitNumericDraft(item, 'price', e.currentTarget.value)}
+                                                                                onBlur={commitNumericDraft}
                                                                                 onKeyDown={e => { if (e.key === 'Enter') { (e.currentTarget as HTMLInputElement).blur(); } }}
                                                                                 className={getFieldClass(item.id, 'price', "min-h-[44px] min-w-0 flex-1 rounded-md border border-border bg-background p-2 text-right text-sm text-text-primary md:min-h-9")}
                                                                             />
@@ -2257,9 +2213,9 @@ const EstimateEditor: React.FC = () => {
                                                                                 <input
                                                                                     type="text"
                                                                                     inputMode="decimal"
-                                                                                    value={getActualDraftValue(item, 'quantity')}
-                                                                                    onChange={e => handleActualDraftChange(item.id, 'quantity', e.target.value)}
-                                                                                    onBlur={e => commitActualDraft(item, 'quantity', e.currentTarget.value)}
+                                                                                    value={getNumericDraftValue(item, 'quantity', true)}
+                                                                                    onChange={e => handleNumericDraftChange(item.id, 'quantity', e.target.value, true)}
+                                                                                    onBlur={commitNumericDraft}
                                                                                     onKeyDown={e => { if (e.key === 'Enter') { (e.currentTarget as HTMLInputElement).blur(); } }}
                                                                                     className="w-full min-h-[44px] rounded-md border border-border bg-background p-2 text-right text-sm text-text-primary md:min-h-9"
                                                                                 />
@@ -2269,9 +2225,9 @@ const EstimateEditor: React.FC = () => {
                                                                                 <input
                                                                                     type="text"
                                                                                     inputMode="decimal"
-                                                                                    value={getActualDraftValue(item, 'price')}
-                                                                                    onChange={e => handleActualDraftChange(item.id, 'price', e.target.value)}
-                                                                                    onBlur={e => commitActualDraft(item, 'price', e.currentTarget.value)}
+                                                                                    value={getNumericDraftValue(item, 'price', true)}
+                                                                                    onChange={e => handleNumericDraftChange(item.id, 'price', e.target.value, true)}
+                                                                                    onBlur={commitNumericDraft}
                                                                                     onKeyDown={e => { if (e.key === 'Enter') { (e.currentTarget as HTMLInputElement).blur(); } }}
                                                                                     className="w-full min-h-[44px] rounded-md border border-border bg-background p-2 text-right text-sm text-text-primary md:min-h-9"
                                                                                 />
@@ -2366,7 +2322,7 @@ const EstimateEditor: React.FC = () => {
                 </div>
 
                 <div className="mt-4 flex justify-end">
-                    <button onClick={handleSave} className="min-h-[44px] w-full rounded-md bg-primary px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-hover focus:outline-none focus:ring-2 focus:ring-primary/50 sm:w-auto md:min-h-9">
+                    <button onClick={onRequestSaveAction} className="min-h-[44px] w-full rounded-md bg-primary px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-hover focus:outline-none focus:ring-2 focus:ring-primary/50 sm:w-auto md:min-h-9">
                         Сохранить смету
                     </button>
                 </div>

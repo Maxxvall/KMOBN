@@ -6,7 +6,7 @@ import FocusLock from 'react-focus-lock';
 import { downloadBlob } from '../services/download';
 import { IconArchive, IconDocument, IconDocumentDownload, IconShare, IconTrash } from '@devigner-ui/icons';
 import { createPortal } from 'react-dom';
-import { Estimate, EstimateStatus, ProjectTemplate, View } from '../types';
+import { Estimate, EstimateStatus, ProjectTemplate } from '../types';
 import { findEstimateVersionDuplicates, getLatestEstimateVersions, type EstimateDuplicateDeleteRequest, type EstimateDuplicateGroup } from '../services/estimateIntelligence';
 import { exportData, importData, importSharedEstimate, validateImportData, type ImportResult } from '../services/dataTransfer';
 
@@ -18,6 +18,7 @@ import EstimateDuplicateDialog from './EstimateDuplicateDialog';
 import EstimateTransferModal from './EstimateTransferModal';
 import { StatusBadge } from './estimate-editor/StatusBadge';
 import { DateRangePicker } from './ui/date-range-picker';
+import { localDayKey, parseCalendarDate } from '../services/calendarDate';
 import { Tabs } from './ui/tabs';
 import { ContextMenu, useContextMenu } from './ui/context-menu';
 import { FileDropzone, type FileUploadResult } from './ui/file-upload';
@@ -172,7 +173,7 @@ const VersionDropdown: React.FC<{
 
     const selected = versions.find(v => v.id === selectedId) ?? versions[0];
     const selectedLabel = selected
-        ? `v${selected.version} (${new Date(selected.date).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })})`
+        ? `v${selected.version} (${parseCalendarDate(selected.date).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })})`
         : 'Выбрать версию';
     const popupWidth = Math.min(240, Math.max(0, window.innerWidth - 16));
     const popupLeft = rect
@@ -249,7 +250,7 @@ const VersionDropdown: React.FC<{
                                     }}
                                 >
                                     <span className="font-semibold">v{v.version}</span>{' '}
-                                    <span className="text-text-secondary">({new Date(v.date).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })})</span>
+                                    <span className="text-text-secondary">({parseCalendarDate(v.date).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })})</span>
                                 </button>
                                 <button
                                     type="button"
@@ -443,11 +444,10 @@ const EstimateHistory: React.FC<EstimateHistoryProps> = ({ estimates, templates:
                 return e.area >= min && e.area <= max;
             })
             .filter(e => {
-                // estimate.date хранится как yyyy-mm-dd (notes.md), сравнение по дню без таймзон.
-                const day = e.date.slice(0, 10);
+                const day = localDayKey(e.date);
                 return (filterDateFrom === '' || day >= filterDateFrom) && (filterDateTo === '' || day <= filterDateTo);
             })
-            .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+            .sort((a, b) => parseCalendarDate(b.date).getTime() - parseCalendarDate(a.date).getTime());
     }, [estimateList, allEstimatesList, archiveView, filterClient, filterStatus, filterBuildingType, filterAreaMin, filterAreaMax, filterDateFrom, filterDateTo, selectedLabelIds, labelsDocument, withoutLabels]);
 
     // Single grouping pass instead of a full-list filter per rendered row.
@@ -470,7 +470,7 @@ const EstimateHistory: React.FC<EstimateHistoryProps> = ({ estimates, templates:
         const selectedVersionId = selectedVersions[estimate.estimateNumber];
         if (selectedVersionId) {
             const selectedEstimate = estimatesById.get(selectedVersionId);
-            if (selectedEstimate) return selectedEstimate;
+            if (selectedEstimate && selectedEstimate.estimateNumber === estimate.estimateNumber) return selectedEstimate;
         }
         return estimate;
     };
@@ -483,39 +483,16 @@ const EstimateHistory: React.FC<EstimateHistoryProps> = ({ estimates, templates:
     }
 
     useEffect(() => {
-        // Ensure every parent chain has a selected version (default to latest)
+        // Only explicit choices need state. A row without one already represents the latest version.
         setSelectedVersions(prev => {
-            const next = { ...prev };
-            let changed = false;
-
-            // Collect all estimate numbers present in estimates
-            const groupKeys = new Set<string>();
-            estimateList.forEach(e => groupKeys.add(e.estimateNumber));
-
-            groupKeys.forEach(groupKey => {
-                const versionHistory = estimateList
-                    .filter(e => e.estimateNumber === groupKey)
-                    .sort((a, b) => b.version - a.version);
-
-                if (versionHistory.length === 0) {
-                    if (next[groupKey]) {
-                        delete next[groupKey];
-                        changed = true;
-                    }
-                    return;
-                }
-
-                const latestId = versionHistory[0].id;
-                // if no selection for this parent or current selection no longer exists — set to latest
-                if (!next[groupKey] || !estimateList.some(e => e.id === next[groupKey])) {
-                    next[groupKey] = latestId;
-                    changed = true;
-                }
+            const choices = Object.entries(prev);
+            const valid = choices.filter(([number, id]) => {
+                const selected = estimatesById.get(id);
+                return selected && String(selected.estimateNumber) === number;
             });
-
-            return changed ? next : prev;
+            return valid.length === choices.length ? prev : Object.fromEntries(valid);
         });
-    }, [estimateList]);
+    }, [estimatesById]);
 
     return (
         <div className="rounded-xl border border-border bg-surface p-3 shadow-lg sm:p-4 md:p-5">
@@ -684,13 +661,13 @@ const EstimateHistory: React.FC<EstimateHistoryProps> = ({ estimates, templates:
                                         <div className="max-w-[240px] truncate text-sm font-medium xl:max-w-none">{selectedEstimate.client || 'Без клиента'}</div>
                                         {renderLabels(selectedEstimate)}
                                         <div className="mt-0.5 text-xs text-text-secondary 3xl:text-sm">
-                                            {selectedEstimate.estimateNumber} · {new Date(selectedEstimate.date).toLocaleDateString('ru-RU')}
+                                            {selectedEstimate.estimateNumber} · {parseCalendarDate(selectedEstimate.date).toLocaleDateString('ru-RU')}
                                         </div>
                                     </td>
                                     <td className="px-3 py-2.5 text-center">
                                         <VersionDropdown
                                             versions={versionHistory}
-                                            selectedId={selectedVersions[groupKey] || (versionHistory[0] && versionHistory[0].id) || estimate.id}
+                                            selectedId={selectedEstimate.id}
                                             onSelect={(versionId) => handleVersionChange(groupKey, versionId)}
                                             onDelete={(estimateVersion) => deleteVersionAction?.(estimateVersion)}
                                         />
@@ -743,12 +720,12 @@ const EstimateHistory: React.FC<EstimateHistoryProps> = ({ estimates, templates:
                                 <StatusBadge status={selectedEstimate.status} className="shrink-0" />
                             </div>
                             <div className="text-xs text-text-secondary mb-2">
-                                {new Date(selectedEstimate.date).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                                {parseCalendarDate(selectedEstimate.date).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
                             </div>
                             <div className="mb-3 flex min-w-0 flex-col items-stretch gap-2 min-[420px]:flex-row min-[420px]:items-center min-[420px]:justify-between min-[420px]:gap-3">
                                 <VersionDropdown
                                     versions={versionHistory}
-                                    selectedId={selectedVersions[groupKey] || (versionHistory[0] && versionHistory[0].id) || estimate.id}
+                                    selectedId={selectedEstimate.id}
                                     onSelect={(versionId) => handleVersionChange(groupKey, versionId)}
                                     onDelete={(estimateVersion) => deleteVersionAction?.(estimateVersion)}
                                 />
@@ -788,8 +765,7 @@ const EstimateHistory: React.FC<EstimateHistoryProps> = ({ estimates, templates:
                     isOpen={showQuickStart}
                     onClose={() => setShowQuickStart(false)}
                     onConfirm={(estimate) => {
-                        estimateContext?.setCurrentEstimate(estimate);
-                        estimateContext?.setView(View.EDITOR);
+                        estimateContext?.actions.onCreateFromDraft?.(estimate);
                         setShowQuickStart(false);
                     }}
                     estimates={estimateList}
