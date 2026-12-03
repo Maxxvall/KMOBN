@@ -1,17 +1,21 @@
 import React from 'react';
+import type { User } from '@supabase/supabase-js';
+import OfflineEntryButton from './OfflineEntryButton';
 
 type Props = {
     offlineAvailable: boolean;
+    account: User | null;
+    lastPreparedAt: string | null;
     hint: string;
     onOfflineMode: () => void;
     onOpenLogin?: () => void;
 };
 
-const EntryActions: React.FC<Props> = ({ offlineAvailable, hint, onOfflineMode, onOpenLogin }) => {
+const EntryActions: React.FC<Props> = ({ offlineAvailable, account, lastPreparedAt, hint, onOfflineMode, onOpenLogin }) => {
     const hintId = React.useId();
     return (
         <div>
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 sm:gap-x-7">
+            <div className="relative flex flex-wrap items-center gap-x-5 gap-y-1 sm:gap-x-7">
                 {onOpenLogin && (
                     <button
                         type="button"
@@ -23,14 +27,14 @@ const EntryActions: React.FC<Props> = ({ offlineAvailable, hint, onOfflineMode, 
                     </button>
                 )}
                 {offlineAvailable && (
-                    <button
-                        type="button"
+                    <OfflineEntryButton
+                        account={account}
+                        lastPreparedAt={lastPreparedAt}
+                        hint={hint}
+                        hintId={hintId}
+                        placeBelow={Boolean(onOpenLogin) && !hint}
                         onClick={onOfflineMode}
-                        aria-describedby={hint ? hintId : undefined}
-                        className="min-h-[44px] rounded-sm font-medium text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-offset-4 focus-visible:outline-primary"
-                    >
-                        Работать офлайн
-                    </button>
+                    />
                 )}
             </div>
             <p id={hintId} role="status" className="mt-2 text-sm leading-5 text-text-secondary empty:hidden">

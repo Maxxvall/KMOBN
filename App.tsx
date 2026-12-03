@@ -320,8 +320,8 @@ const App: React.FC = () => {
     const isAuthenticated = useMemo(() => {
         return (Boolean(supabaseUser) || (!useSupabaseAuth && offlineModeRaw)) && !recoveryIntent;
     }, [supabaseUser, offlineModeRaw, recoveryIntent, useSupabaseAuth]);
-    const entryUserId = !isAuthenticated && useSupabaseAuth ? getOfflineUser()?.id ?? null : null;
-    const offlineEntry = useOfflineEntry(entryUserId, useSupabaseAuth);
+    const entryUser = !isAuthenticated && useSupabaseAuth ? getOfflineUser() : null;
+    const offlineEntry = useOfflineEntry(entryUser?.id ?? null, useSupabaseAuth);
     const displayName = useMemo(() => {
         if (supabaseUser) {
             const meta = supabaseUser.user_metadata as Record<string, string | undefined> | undefined;
@@ -2195,6 +2195,8 @@ const App: React.FC = () => {
     if (!isAuthenticated) {
         const entryActions = {
             offlineAvailable: offlineEntry.available,
+            account: entryUser,
+            lastPreparedAt: offlineEntry.lastPreparedAt,
             hint: offlineEntry.hint,
             onOfflineMode: handleEnterOfflineMode,
         };
