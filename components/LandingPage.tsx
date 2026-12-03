@@ -1,83 +1,13 @@
 import React from 'react';
-import { motion, useMotionValue, useSpring } from 'motion/react';
+import { motion } from 'motion/react';
 import { IconYoutube } from '@devigner-ui/icons';
+
+import frameDrawing from '../assets/landing-frame.png';
 
 type LandingPageProps = {
     onOpenLogin: () => void;
     onOfflineMode?: () => void;
 };
-
-// ─── Рецепты лендинга (R14): Magnetic / Flip / Contact Lens ─────────────────
-// Анимации живут только здесь, на лендинге; тексты и цели кнопок прежние.
-
-const MagneticButton: React.FC<{
-    onClick: () => void;
-    className?: string;
-    children: React.ReactNode;
-}> = ({ onClick, className, children }) => {
-    const x = useMotionValue(0);
-    const y = useMotionValue(0);
-    const springX = useSpring(x, { stiffness: 260, damping: 18 });
-    const springY = useSpring(y, { stiffness: 260, damping: 18 });
-    const zoneRef = React.useRef<HTMLDivElement>(null);
-    const buttonRef = React.useRef<HTMLButtonElement>(null);
-
-    const handleMove = (event: React.MouseEvent) => {
-        const button = buttonRef.current?.getBoundingClientRect();
-        if (!button) return;
-        const offsetX = event.clientX - (button.left + button.width / 2);
-        const offsetY = event.clientY - (button.top + button.height / 2);
-        x.set(offsetX * 0.25);
-        y.set(offsetY * 0.25);
-    };
-
-    const resetOffset = () => {
-        x.set(0);
-        y.set(0);
-    };
-
-    return (
-        // Зона притяжения чуть шире кнопки; компенсируется отрицательным отступом.
-        <div ref={zoneRef} onMouseMove={handleMove} onMouseLeave={resetOffset} className="inline-block p-4 -m-4">
-            <motion.button
-                ref={buttonRef}
-                type="button"
-                onClick={onClick}
-                style={{ x: springX, y: springY }}
-                className={className}
-            >
-                {children}
-            </motion.button>
-        </div>
-    );
-};
-
-const FlipButton: React.FC<{
-    onClick: () => void;
-    className?: string;
-    label: string;
-}> = ({ onClick, className, label }) => (
-    <motion.button
-        type="button"
-        onClick={onClick}
-        whileHover="hover"
-        className={`block cursor-pointer [perspective:800px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${className ?? ''}`}
-    >
-        <motion.span
-            variants={{ hover: { rotateX: 180 } }}
-            transition={{ duration: 0.45, ease: 'easeInOut' }}
-            className="relative flex items-center justify-center [transform-style:preserve-3d]"
-        >
-            <span className="block whitespace-nowrap [backface-visibility:hidden]">{label}</span>
-            <span
-                aria-hidden="true"
-                className="absolute inset-0 flex items-center justify-center whitespace-nowrap [backface-visibility:hidden] [transform:rotateX(180deg)]"
-            >
-                {label}
-            </span>
-        </motion.span>
-    </motion.button>
-);
 
 // Брендовых иконок VK и Telegram в @devigner-ui/icons@3.6.0 нет — глифы остаются
 // inline; YouTube заменён на IconYoutube из пакета (R01.1).
@@ -106,7 +36,7 @@ const SocialLens: React.FC = () => {
     const lensId = React.useId();
 
     return (
-        <div className="inline-flex items-center gap-1 rounded-full border border-border bg-surface/50 p-1">
+        <div className="inline-flex items-center gap-1">
             {SOCIAL_LINKS.map((link, index) => (
                 <a
                     key={link.href}
@@ -137,189 +67,57 @@ const SocialLens: React.FC = () => {
     );
 };
 
-const LandingPage: React.FC<LandingPageProps> = ({ onOpenLogin, onOfflineMode }) => {
-    return (
-        <div className="min-h-screen bg-background text-text-primary">
-            <header className="fixed top-0 left-0 right-0 z-40 border-b border-border bg-background/80 backdrop-blur">
-                <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-4">
-                    <a
-                        href="https://karkasmaster.ru"
-                        className="group flex items-center gap-3"
-                        target="_blank"
-                        rel="noreferrer"
+const LandingPage: React.FC<LandingPageProps> = ({ onOpenLogin, onOfflineMode }) => (
+    <div className="mx-auto flex min-h-screen min-h-[100svh] w-full max-w-8xl flex-col bg-background px-6 text-text-primary sm:px-12 lg:px-20">
+        <main className="grid flex-1 content-center items-center gap-6 py-6 md:grid-cols-[1fr_1.15fr] md:gap-10 md:py-12">
+            <div className="md:pl-4">
+                <a
+                    href="https://karkasmaster.ru"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-sm text-lg font-medium text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-primary sm:text-xl"
+                >
+                    Каркас Мастер
+                    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none">
+                        <path d="M4 12 12 4M4 4h8v8" stroke="currentColor" strokeWidth="1.5" />
+                    </svg>
+                </a>
+                <h1 className="mt-1 text-[clamp(3.75rem,8vw,7.5rem)] font-semibold leading-none tracking-[-0.05em]">
+                    Сметы
+                </h1>
+                <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-2 sm:mt-10 sm:gap-x-7">
+                    <button
+                        type="button"
+                        onClick={onOpenLogin}
+                        className="inline-flex min-h-[48px] items-center justify-center rounded-md bg-primary px-8 font-semibold text-white transition-colors hover:bg-primary-hover focus-visible:outline-offset-4 focus-visible:outline-primary"
                     >
-                        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/15 text-primary font-semibold">
-                            KM
-                        </div>
-                        <span className="text-lg font-semibold text-text-primary group-hover:text-primary">
-                            Сделано командой Каркас Мастер
-                        </span>
-                    </a>
-                    <div className="flex items-center gap-3">
-                        <nav className="hidden sm:flex items-center" aria-label="Социальные сети">
-                            <SocialLens />
-                        </nav>
+                        Войти
+                    </button>
+                    {onOfflineMode && (
                         <button
                             type="button"
-                            onClick={onOpenLogin}
-                            className="rounded-md bg-primary px-5 py-2.5 min-h-[44px] text-text-primary font-medium hover:bg-primary-hover active:scale-95 transition-transform"
+                            onClick={onOfflineMode}
+                            className="min-h-[48px] rounded-sm font-medium text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-primary"
                         >
-                            Войти
+                            Работать офлайн
                         </button>
-                        {onOfflineMode && (
-                            <button
-                                type="button"
-                                onClick={onOfflineMode}
-                                className="rounded-md border border-amber-500/40 bg-amber-500/10 px-5 py-2.5 min-h-[44px] text-amber-300 font-medium hover:bg-amber-500/20 transition active:scale-95"
-                            >
-                                Оффлайн-режим
-                            </button>
-                        )}
-                    </div>
+                    )}
                 </div>
-            </header>
-
-            <main className="pt-28">
-                <section className="relative overflow-hidden">
-                    <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(255,255,255,0.06),_transparent_55%)]" />
-                    <div className="mx-auto max-w-6xl px-4 pb-14 pt-12 text-center">
-                        <p className="mx-auto inline-flex items-center gap-2 rounded-full border border-border bg-surface/80 px-4 py-1 text-xs uppercase tracking-[0.2em] text-text-secondary">
-                            Платформа для смет и знаний
-                        </p>
-                        <h1 className="mt-6 text-3xl sm:text-4xl lg:text-5xl xl:text-6xl font-semibold leading-tight">
-                            Сметы, материалы и работы
-                            <br />
-                            в едином профессиональном пространстве
-                        </h1>
-                        <p className="mx-auto mt-5 max-w-3xl text-lg text-text-secondary">
-                            Управляйте проектами, версиями и документами в одном интерфейсе. Встроенная Wiki помогает
-                            стандартизировать решения и ускорять согласования без потери качества.
-                        </p>
-                        <div className="mt-8 flex items-center justify-center">
-                            <MagneticButton
-                                onClick={onOpenLogin}
-                                className="rounded-md bg-primary px-8 py-3.5 min-h-[48px] text-base font-semibold text-text-primary hover:bg-primary-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                            >
-                                Начать работу
-                            </MagneticButton>
-                        </div>
-                        <div className="mt-8 flex flex-wrap items-center justify-center gap-6 text-sm text-text-secondary">
-                            <span className="inline-flex items-center gap-2">✅ Надежная авторизация</span>
-                            <span className="inline-flex items-center gap-2">✅ Полный контроль версий</span>
-                            <span className="inline-flex items-center gap-2">✅ PDF и контракты за 1 клик</span>
-                        </div>
-                        <div className="mt-10 grid gap-4 rounded-2xl border border-border bg-surface/60 px-6 py-6 text-center sm:grid-cols-3">
-                            <div className="flex flex-col items-center">
-                                <div className="text-2xl font-semibold text-text-primary">60%+</div>
-                                <p className="mt-2 text-sm text-text-secondary">Экономия времени на подготовку смет</p>
-                            </div>
-                            <div className="flex flex-col items-center">
-                                <div className="text-2xl font-semibold text-text-primary">15+</div>
-                                <p className="mt-2 text-sm text-text-secondary">Вариантов/типов экспорта документов</p>
-                            </div>
-                            <div className="flex flex-col items-center">
-                                <div className="text-2xl font-semibold text-text-primary">24/7</div>
-                                <p className="mt-2 text-sm text-text-secondary">Доступ к базе знаний</p>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-
-                <section className="mx-auto mt-4 grid max-w-6xl gap-6 px-4 md:grid-cols-3">
-                    <div className="rounded-xl border border-border bg-surface p-6 shadow-[0_20px_60px_rgba(0,0,0,0.15)]">
-                        <div className="text-2xl">📊</div>
-                        <h2 className="mt-4 text-lg font-semibold">История и версии смет</h2>
-                        <p className="mt-2 text-sm text-text-secondary">Сравнивайте версии, возвращайтесь к прошлым расчетам и сохраняйте шаблоны.</p>
-                    </div>
-                    <div className="rounded-xl border border-border bg-surface p-6 shadow-[0_20px_60px_rgba(0,0,0,0.15)]">
-                        <div className="text-2xl">📚</div>
-                        <h2 className="mt-4 text-lg font-semibold">Wiki знаний</h2>
-                        <p className="mt-2 text-sm text-text-secondary">Единая база регламентов, узлов и типовых решений для команды и подрядчиков.</p>
-                    </div>
-                    <div className="rounded-xl border border-border bg-surface p-6 shadow-[0_20px_60px_rgba(0,0,0,0.15)]">
-                        <div className="text-2xl">📄</div>
-                        <h2 className="mt-4 text-lg font-semibold">Экспорт документов</h2>
-                        <p className="mt-2 text-sm text-text-secondary">Готовые PDF-документы и контракты для передачи заказчику.</p>
-                    </div>
-                </section>
-
-                <section className="mx-auto mt-10 grid max-w-6xl gap-6 px-4 md:grid-cols-3">
-                    <div className="rounded-xl border border-border bg-surface p-6">
-                        <div className="text-2xl">🧠</div>
-                        <h3 className="mt-4 text-lg font-semibold">Интеллект анализа сметы</h3>
-                        <p className="mt-2 text-sm text-text-secondary">Подсказывает риски, недостающие позиции и оптимальные варианты комплектации.</p>
-                    </div>
-                    <div className="rounded-xl border border-border bg-surface p-6">
-                        <div className="text-2xl">🧩</div>
-                        <h3 className="mt-4 text-lg font-semibold">Бандлы работ и материалов</h3>
-                        <p className="mt-2 text-sm text-text-secondary">Собирайте повторяемые пакеты и ускоряйте создание типовых проектов.</p>
-                    </div>
-                    <div className="rounded-xl border border-border bg-surface p-6">
-                        <div className="text-2xl">🔒</div>
-                        <h3 className="mt-4 text-lg font-semibold">Защита данных</h3>
-                        <p className="mt-2 text-sm text-text-secondary">Контроль доступа и безопасное хранение всей истории изменений.</p>
-                    </div>
-                </section>
-
-                <section className="mx-auto mt-16 max-w-6xl px-4">
-                    <div className="grid gap-8 rounded-2xl border border-border bg-surface/70 p-8 md:grid-cols-2">
-                        <div>
-                            <h3 className="text-xl sm:text-2xl font-semibold">Стандартизируйте экспертизу через Wiki</h3>
-                            <p className="mt-3 text-sm text-text-secondary">
-                                Предоставляйте всем участникам команды доступ к инструкциям, нормам и типовым узлам —
-                                обновления становятся мгновенно доступны в рабочих процессах.
-                            </p>
-                            <div className="mt-5 space-y-3 text-sm text-text-secondary">
-                                <div className="flex items-start gap-2">✅ Быстрый поиск по категориям</div>
-                                <div className="flex items-start gap-2">✅ Обновления без потери контекста</div>
-                                <div className="flex items-start gap-2">✅ Гибкая структура для ваших регламентов</div>
-                            </div>
-                        </div>
-                        <div className="rounded-xl border border-border bg-background/40 p-6">
-                            <div className="text-sm uppercase tracking-[0.2em] text-text-secondary">Премиальный контур</div>
-                            <div className="mt-4 space-y-4">
-                                <div className="rounded-lg border border-border bg-surface p-4">
-                                    <div className="text-sm font-semibold">Единый стандарт качества</div>
-                                    <p className="mt-2 text-xs text-text-secondary">Фиксируйте лучшие практики и контролируйте исполнение.</p>
-                                </div>
-                                <div className="rounded-lg border border-border bg-surface p-4">
-                                    <div className="text-sm font-semibold">Актуальные шаблоны документов</div>
-                                    <p className="mt-2 text-xs text-text-secondary">Сметы, КП и контракты всегда соответствуют регламентам.</p>
-                                </div>
-                                <div className="rounded-lg border border-border bg-surface p-4">
-                                    <div className="text-sm font-semibold">Готовность к масштабированию</div>
-                                    <p className="mt-2 text-xs text-text-secondary">Система растет вместе с вашей компанией.</p>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-
-                <section className="mx-auto mt-16 max-w-5xl px-4 pb-10">
-                    <div className="rounded-2xl border border-border bg-surface p-8 text-center shadow-[0_24px_80px_rgba(0,0,0,0.25)]">
-                        <h3 className="text-xl sm:text-2xl font-semibold">Войдите и начните работать за минуту</h3>
-                        <p className="mt-3 text-sm text-text-secondary">Все данные защищены и видны только вашему аккаунту.</p>
-                        <div className="mt-6 flex justify-center">
-                            <FlipButton
-                                onClick={onOpenLogin}
-                                label="Войти в систему"
-                                className="rounded-md bg-primary px-8 py-3.5 min-h-[48px] text-base font-semibold text-text-primary hover:bg-primary-hover"
-                            />
-                        </div>
-                    </div>
-                </section>
-            </main>
-
-            <footer className="border-t border-border bg-surface/50">
-                <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 px-4 py-6 text-sm text-text-secondary sm:flex-row">
-                    <div>© 2026 Каркас Мастер. Премиальная платформа смет.</div>
-                    <div className="flex items-center" aria-label="Социальные сети">
-                        <SocialLens />
-                    </div>
-                </div>
-            </footer>
-        </div>
-    );
-};
+            </div>
+            <img
+                src={frameDrawing}
+                alt=""
+                width={1000}
+                height={1000}
+                className="pointer-events-none row-start-1 h-[clamp(7rem,27svh,15rem)] w-full select-none object-contain brightness-[2.4] md:col-start-2 md:h-[clamp(18rem,65svh,40rem)]"
+            />
+        </main>
+        <footer className="flex justify-start border-t border-border/60 py-2 sm:py-3">
+            <nav aria-label="Социальные сети">
+                <SocialLens />
+            </nav>
+        </footer>
+    </div>
+);
 
 export default LandingPage;
