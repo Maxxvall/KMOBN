@@ -343,28 +343,27 @@ const readTableCached = async <T extends { id: string }>(
 ): Promise<T[]> => {
   const userId = getWorkspaceUserId();
   const cacheUserId = getCacheUserId(userId);
+  const hasCompleteSnapshot = await isTableSnapshotComplete(key, cacheUserId);
   const pending = await offlineQueue.getForTable(cacheUserId, key);
   const cached = normalizeStableOrder(applyPendingChanges(await getCachedRecords<T>(key, cacheUserId), pending));
-  const hasCompleteSnapshot = await isTableSnapshotComplete(key, cacheUserId);
   const canFetch = isSupabaseConfigured()
     && !!userId
     && (typeof navigator === 'undefined' || navigator.onLine);
-  const limitedCached = cached;
   const hasLocalConflict = key === 'estimate_sections'
     && cached.some(record => Boolean((record as unknown as EstimateSectionsDocument).syncConflict));
 
-  if (cached.length > 0 || hasCompleteSnapshot) {
+  if (hasCompleteSnapshot || (!requireSnapshot && cached.length > 0)) {
     // refreshCacheInBackground applies the snapshot around pending records;
     // only the estimate_sections merge review must hold it off.
     if (canFetch && !hasLocalConflict) {
       void refreshCacheInBackground<T>(key, userId as string, fetcher);
     }
-    return limitedCached;
+    return cached;
   }
 
-  if (!canFetch || pending.length > 0) {
+  if (!canFetch || (!requireSnapshot && pending.length > 0)) {
     if (requireSnapshot) throw new Error('Локальный снимок каталога недоступен');
-    return limitedCached;
+    return cached;
   }
 
   const refreshKey = getRefreshKey(key, cacheUserId);
@@ -373,30 +372,24 @@ const readTableCached = async <T extends { id: string }>(
   if (error) {
     if (requireSnapshot) throw error;
     console.error(`[DB:${key}] Supabase fetch error:`, error);
-    return limitedCached;
+    return cached;
   }
   const records = normalizeStableOrder((data ?? []) as T[]);
   const remoteResult = await withTableMutationLock(refreshKey, async (): Promise<T[] | null> => {
     if (getMutationGeneration(refreshKey) !== refreshGeneration) return null;
     const pendingAfterFetch = await offlineQueue.getForTable(cacheUserId, key);
-    if (pendingAfterFetch.length > 0) {
-      const local = normalizeStableOrder(applyPendingChanges(
-        await getCachedRecords<T>(key, cacheUserId),
-        pendingAfterFetch,
-      ));
-      return local;
-    }
-    if (key === 'estimate_sections' && await hasUnresolvedEstimateSectionsConflict(cacheUserId)) {
-      const local = normalizeStableOrder(await getCachedRecords<T>(key, cacheUserId));
-      return local;
-    }
+    if (!requireSnapshot && pendingAfterFetch.length > 0) return null;
+    if (key === 'estimate_sections' && await hasUnresolvedEstimateSectionsConflict(cacheUserId)) return null;
     if (getMutationGeneration(refreshKey) !== refreshGeneration) return null;
-    await syncCachedRecords(key, cacheUserId, records);
+    const { merged } = await applySnapshotPreservingPending(key, cacheUserId, records, pendingAfterFetch);
     if (getMutationGeneration(refreshKey) !== refreshGeneration) return null;
-    return records;
+    return merged;
   });
   if (remoteResult) return remoteResult;
   return withTableMutationLock(refreshKey, async () => {
+    if (requireSnapshot && !await isTableSnapshotComplete(key, cacheUserId)) {
+      throw new Error('Справочник изменился во время загрузки. Повторите загрузку расценок.');
+    }
     return normalizeStableOrder(applyPendingChanges(
       await getCachedRecords<T>(key, cacheUserId),
       await offlineQueue.getForTable(cacheUserId, key),

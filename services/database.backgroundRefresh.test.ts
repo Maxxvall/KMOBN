@@ -13,7 +13,8 @@ vi.mock('./supabase', async importOriginal => ({
   fetchEstimateSections: vi.fn(async () => ({ data: [], error: null })),
 }));
 
-import { loadEstimates, loadWorks, refreshOfflineWorkspace } from './database';
+import { EstimateCategory } from '../types';
+import { addWork, loadEstimates, loadWorks, refreshOfflineWorkspace } from './database';
 import {
   closeIndexedDbCache,
   getCacheUserId,
@@ -109,6 +110,44 @@ describe('background refresh with pending changes', () => {
     await expect(loadWorks({ requireSnapshot: true })).resolves.toEqual([]);
     vi.stubGlobal('navigator', { onLine: false });
     await expect(loadWorks({ requireSnapshot: true })).resolves.toEqual([]);
+  });
+
+  it('prices from a full catalog with local changes, even when partial rows are already available', async () => {
+    const local = material('work-local', 250);
+    const remote = material('work-remote', 300);
+    await upsertCachedRecords('works', USER, [local]);
+    await offlineQueue.enqueueUpserts(USER, 'works', [local]);
+    await offlineQueue.enqueueDeletes(USER, 'works', ['work-deleted']);
+
+    vi.stubGlobal('navigator', { onLine: false });
+    await expect(loadWorks()).resolves.toEqual([local]);
+    await expect(loadWorks({ requireSnapshot: true })).rejects.toThrow();
+
+    vi.stubGlobal('navigator', { onLine: true });
+    vi.mocked(fetchWorks).mockResolvedValueOnce({ data: null, error: new Error('unavailable') });
+    await expect(loadWorks({ requireSnapshot: true })).rejects.toThrow('unavailable');
+    vi.mocked(fetchWorks).mockResolvedValueOnce({
+      data: [material(local.id, 100), material('work-deleted', 90), remote], error: null,
+    });
+    await expect(loadWorks({ requireSnapshot: true })).resolves.toEqual([local, remote]);
+
+    vi.stubGlobal('navigator', { onLine: false });
+    await expect(loadWorks({ requireSnapshot: true })).resolves.toEqual([local, remote]);
+    expect(await offlineQueue.getForTable(USER, 'works')).toHaveLength(2);
+  });
+
+  it('does not price from partial rows when a local write supersedes a catalog fetch', async () => {
+    const local = { ...material('work-local', 250), category: EstimateCategory.WALLS };
+    const remote = material('work-remote', 300);
+    vi.mocked(fetchWorks).mockImplementationOnce(async () => {
+      await addWork(local);
+      return { data: [remote], error: null };
+    });
+
+    await expect(loadWorks({ requireSnapshot: true })).rejects.toThrow();
+    vi.stubGlobal('navigator', { onLine: false });
+    await expect(loadWorks()).resolves.toEqual([local]);
+    await expect(loadWorks({ requireSnapshot: true })).rejects.toThrow();
   });
 
   it('refreshes a table around pending records without dropping them', async () => {

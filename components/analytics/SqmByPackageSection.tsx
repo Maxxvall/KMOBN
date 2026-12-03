@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { type Estimate, type EstimateSqmAreaBase, type HousePackageId } from '../../types';
+import { formatLocalDateRu } from '../../services/calendarDate';
 import {
   buildSqmAnalytics,
   createSqmFieldPatch,
@@ -340,7 +341,7 @@ const SqmByPackageSection: React.FC<SqmByPackageSectionProps> = ({
                         {entry.estimateNumber} • {entry.client}
                       </div>
                       <div className="text-xs text-text-secondary mt-0.5 tabular-nums">
-                        {new Date(entry.date).toLocaleDateString('ru-RU')} • площадь {entry.area} м² ({SQM_AREA_BASE_LABELS[entry.areaBase]}{entry.areaBaseConfirmed ? ', подтверждена' : ', как указано'}) • итог {entry.total.toLocaleString('ru-RU')} ₽
+                        {formatLocalDateRu(entry.date)} • площадь {entry.area} м² ({SQM_AREA_BASE_LABELS[entry.areaBase]}{entry.areaBaseConfirmed ? ', подтверждена' : ', как указано'}) • итог {entry.total.toLocaleString('ru-RU')} ₽
                         {entry.region ? ` • ${entry.region}` : ''}
                       </div>
                     </div>

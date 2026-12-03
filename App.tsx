@@ -20,7 +20,7 @@ import WikiSkeleton from './components/Wiki/WikiSkeleton';
 import AppLoadingSkeleton from './components/AppLoadingSkeleton';
 import { useOfflineSync } from './hooks/useOfflineSync';
 import { validateEstimate, type EstimateValidationResult } from './services/estimateValidation';
-import { memoizedFingerprint } from './services/hashing';
+import { hashData, memoizedFingerprint } from './services/hashing';
 import { EstimateProvider } from './contexts/EstimateContext';
 import type { EstimateEditorHandle } from './components/EstimateEditor';
 import { CatalogProvider } from './contexts/CatalogContext';
@@ -95,6 +95,8 @@ type EditorDestination =
     | { kind: 'view'; view: View }
     | { kind: 'edit'; id: string }
     | { kind: 'create'; draft?: Estimate };
+type SaveDialog = { kind: 'unsaved' | 'options'; destination: EditorDestination };
+type WorksRead = 'available' | 'snapshot';
 
 const historyDestination: EditorDestination = { kind: 'view', view: View.HISTORY };
 const initialLoadedFlags = { estimates: false, templates: false, materials: false, works: false, bundles: false };
@@ -117,11 +119,9 @@ type UiState = {
     showLoginModal: boolean;
     showPdfStyleModal: boolean;
     showContractNameModal: boolean;
-    showSaveOptions: boolean;
-    showUnsavedModal: boolean;
+    saveDialog: SaveDialog | null;
     showCommandPalette: boolean;
     aiGenerationRequest: number;
-    pendingDestination: EditorDestination | null;
 };
 
 type AuthState = {
@@ -170,11 +170,9 @@ const initialUiState: UiState = {
     showLoginModal: false,
     showPdfStyleModal: false,
     showContractNameModal: false,
-    showSaveOptions: false,
-    showUnsavedModal: false,
+    saveDialog: null,
     showCommandPalette: false,
     aiGenerationRequest: 0,
-    pendingDestination: null,
 };
 
 const initialEditorState: EditorState = {
@@ -242,11 +240,9 @@ const App: React.FC = () => {
         showLoginModal,
         showPdfStyleModal,
         showContractNameModal,
-        showSaveOptions,
-        showUnsavedModal,
+        saveDialog,
         showCommandPalette,
         aiGenerationRequest,
-        pendingDestination,
     } = uiState;
     const {
         currentEstimate,
@@ -280,13 +276,11 @@ const App: React.FC = () => {
     const setShowLoginModal = useCallback((v: React.SetStateAction<boolean>) => setUiState(p => ({ ...p, showLoginModal: typeof v === 'function' ? (v as (prev: boolean) => boolean)(p.showLoginModal) : v })), []);
     const setShowPdfStyleModal = useCallback((v: React.SetStateAction<boolean>) => setUiState(p => ({ ...p, showPdfStyleModal: typeof v === 'function' ? (v as (prev: boolean) => boolean)(p.showPdfStyleModal) : v })), []);
     const setShowContractNameModal = useCallback((v: React.SetStateAction<boolean>) => setUiState(p => ({ ...p, showContractNameModal: typeof v === 'function' ? (v as (prev: boolean) => boolean)(p.showContractNameModal) : v })), []);
-    const setShowSaveOptions = useCallback((v: React.SetStateAction<boolean>) => setUiState(p => ({ ...p, showSaveOptions: typeof v === 'function' ? (v as (prev: boolean) => boolean)(p.showSaveOptions) : v })), []);
-    const setShowUnsavedModal = useCallback((v: React.SetStateAction<boolean>) => setUiState(p => ({ ...p, showUnsavedModal: typeof v === 'function' ? (v as (prev: boolean) => boolean)(p.showUnsavedModal) : v })), []);
+    const setSaveDialog = useCallback((dialog: SaveDialog | null) => setUiState(p => ({ ...p, saveDialog: dialog })), []);
     const setShowCommandPalette = useCallback((v: React.SetStateAction<boolean>) => setUiState(p => ({ ...p, showCommandPalette: typeof v === 'function' ? (v as (prev: boolean) => boolean)(p.showCommandPalette) : v })), []);
     // Экшен контекста EstimateContext.actions.onRequestAiGeneration: счётчик
     // запросов, который редактор слушает и открывает свою AI-модалку.
     const requestAiGeneration = useCallback(() => setUiState(p => ({ ...p, aiGenerationRequest: p.aiGenerationRequest + 1 })), []);
-    const setPendingDestination = useCallback((target: EditorDestination | null) => setUiState(p => ({ ...p, pendingDestination: target })), []);
     const setCurrentEstimate = useCallback((v: React.SetStateAction<Estimate | null>) => setEditorState(p => ({ ...p, currentEstimate: typeof v === 'function' ? (v as (prev: Estimate | null) => Estimate | null)(p.currentEstimate) : v })), []);
     const setPendingExportEstimate = useCallback((v: React.SetStateAction<Estimate | null>) => setEditorState(p => ({ ...p, pendingExportEstimate: typeof v === 'function' ? (v as (prev: Estimate | null) => Estimate | null)(p.pendingExportEstimate) : v })), []);
     const setEditorValidationResult = useCallback((v: React.SetStateAction<EstimateValidationResult | null>) => setEditorState(p => ({ ...p, editorValidationResult: typeof v === 'function' ? (v as (prev: EstimateValidationResult | null) => EstimateValidationResult | null)(p.editorValidationResult) : v })), []);
@@ -352,9 +346,9 @@ const App: React.FC = () => {
     const [sectionsError, setSectionsError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [loadedFlags, setLoadedFlags, loadedFlagsRef] = useTrackedState(initialLoadedFlags);
-    const pendingWorksLoad = useRef<Promise<Work[] | null> | null>(null);
+    const pendingWorksLoads = useRef<Partial<Record<WorksRead, Promise<Work[] | null>>>>({});
     const invalidateLoadedTables = useCallback(() => {
-        pendingWorksLoad.current = null;
+        pendingWorksLoads.current = {};
         setLoadedFlags(initialLoadedFlags);
     }, [setLoadedFlags]);
     const [wikiLoaded, setWikiLoaded] = useState(false);
@@ -1045,20 +1039,29 @@ const App: React.FC = () => {
         }
     }, [loadedFlags.materials, setDataHashes, setLoadedFlags, setMaterials]);
 
-    const loadWorksData = useCallback((): Promise<Work[] | null> => {
-        if (loadedFlagsRef.current.works) return Promise.resolve(worksRef.current);
-        if (pendingWorksLoad.current) return pendingWorksLoad.current;
-        const request = loadWorks({ requireSnapshot: true }).then(loaded => {
-            if (pendingWorksLoad.current !== request) return null;
-            if (loadedFlagsRef.current.works) return worksRef.current;
+    const loadWorksData = useCallback((mode: WorksRead = 'available'): Promise<Work[] | null> => {
+        const requireSnapshot = mode === 'snapshot';
+        if (!requireSnapshot && loadedFlagsRef.current.works) return Promise.resolve(worksRef.current);
+        const loads = pendingWorksLoads.current;
+        if (loads[mode]) return loads[mode];
+        const other = requireSnapshot ? loads.available : loads.snapshot;
+        const request = (async () => {
+            if (other) {
+                const loaded = await other;
+                if (!requireSnapshot && loaded) return loaded;
+                if (loads !== pendingWorksLoads.current) return null;
+            }
+            const loaded = await loadWorks({ requireSnapshot });
+            if (loads !== pendingWorksLoads.current) return null;
+            if (!requireSnapshot && loadedFlagsRef.current.works) return worksRef.current;
             setWorks(loaded);
             setLoadedFlags(prev => ({ ...prev, works: true }));
             setDataHashes(prev => ({ ...prev, works: memoizedFingerprint(loaded) }));
             return loaded;
-        }).catch(() => null).finally(() => {
-            if (pendingWorksLoad.current === request) pendingWorksLoad.current = null;
+        })().catch(() => null).finally(() => {
+            delete loads[mode];
         });
-        pendingWorksLoad.current = request;
+        loads[mode] = request;
         return request;
     }, [loadedFlagsRef, setDataHashes, setLoadedFlags, setWorks, worksRef]);
 
@@ -1280,7 +1283,7 @@ const App: React.FC = () => {
             if (!event.ctrlKey && !event.metaKey) return;
             if (event.key.toLowerCase() !== 'k') return;
             event.preventDefault();
-            setUiState(p => p.showSaveOptions || p.showUnsavedModal ? p : { ...p, showCommandPalette: !p.showCommandPalette });
+            setUiState(p => p.saveDialog ? p : { ...p, showCommandPalette: !p.showCommandPalette });
         };
         window.addEventListener('keydown', handlePaletteShortcut);
         return () => {
@@ -1344,11 +1347,18 @@ const App: React.FC = () => {
         goToView(View.EDITOR);
     }, [goToView]);
 
-    const readSavedEstimate = useCallback(async (id: string): Promise<Estimate | null> => {
+    const readEditorDraft = useCallback((): Estimate | null => {
+        if (!editorRef.current) return null;
+        editorRef.current.flushDraft();
+        return editorDraftRef.current;
+    }, []);
+
+    const readSavedEstimate = useCallback(async (id: string, request: number): Promise<Estimate | null> => {
         const findSelected = () => estimatesRef.current.find(item => item.id === id);
         let selected = findSelected();
         if (selected?.status !== EstimateStatus.DRAFT || !selected.needsPriceUpdate) return selected ?? null;
-        const catalog = await loadWorksData();
+        const catalog = await loadWorksData('snapshot');
+        if (request !== navigationRequest.current) return null;
         if (!catalog) {
             showSyncStatus('Не удалось загрузить расценки работ. Повторите после загрузки справочника.', 'error', 4500);
             return null;
@@ -1360,39 +1370,37 @@ const App: React.FC = () => {
         return updated;
     }, [estimatesRef, loadWorksData, setEstimates, showSyncStatus]);
 
-    const followDestination = useCallback(async (target: EditorDestination) => {
-        const request = ++navigationRequest.current;
+    const followDestination = useCallback(async (target: EditorDestination, request: number) => {
         if (target.kind === 'view') {
             goToView(target.view);
         } else if (target.kind === 'create') {
             beginEditor(target.draft ?? null, true);
         } else {
-            const wasClean = editorRef.current && !editorDirtyRef.current;
-            const selected = await readSavedEstimate(target.id);
+            const draftBefore = readEditorDraft();
+            const selected = await readSavedEstimate(target.id, request);
             if (request !== navigationRequest.current || !selected) return;
-            if (wasClean && editorDirtyRef.current) {
-                setPendingDestination(target);
-                setShowUnsavedModal(true);
+            const draftAfter = editorDirtyRef.current && draftBefore ? readEditorDraft() : null;
+            if (draftAfter && hashData(draftBefore) !== hashData(draftAfter)) {
+                setSaveDialog({ kind: 'unsaved', destination: target });
                 return;
             }
             beginEditor(selected, false);
         }
-    }, [beginEditor, goToView, readSavedEstimate, setPendingDestination, setShowUnsavedModal]);
+    }, [beginEditor, goToView, readEditorDraft, readSavedEstimate, setSaveDialog]);
 
     const requestDestination = useCallback((target: EditorDestination) => {
         if (confirmingSave.current) return;
+        const request = ++navigationRequest.current;
         if (view === View.EDITOR) {
             if (target.kind === 'view' && target.view === View.EDITOR) return;
             if (target.kind === 'edit' && target.id === currentEstimate?.id) return;
             if (editorDirtyRef.current) {
-                ++navigationRequest.current;
-                setPendingDestination(target);
-                setShowUnsavedModal(true);
+                setSaveDialog({ kind: 'unsaved', destination: target });
                 return;
             }
         }
-        void followDestination(target);
-    }, [currentEstimate?.id, followDestination, setPendingDestination, setShowUnsavedModal, view]);
+        void followDestination(target, request);
+    }, [currentEstimate?.id, followDestination, setSaveDialog, view]);
 
     const handleNavigationAttempt = useCallback((target: View) => requestDestination({ kind: 'view', view: target }), [requestDestination]);
     const handleBackToHistory = useCallback(() => requestDestination(historyDestination), [requestDestination]);
@@ -1446,39 +1454,37 @@ const App: React.FC = () => {
     }, [applyEditorDraft]);
 
     const closeSaveDialogs = useCallback(() => {
-        setShowSaveOptions(false);
-        setShowUnsavedModal(false);
-        setPendingDestination(null);
+        setSaveDialog(null);
         setEditorDraft(null);
-    }, [setEditorDraft, setPendingDestination, setShowSaveOptions, setShowUnsavedModal]);
+    }, [setEditorDraft, setSaveDialog]);
 
     const requestSave = useCallback((destination: EditorDestination) => {
+        ++navigationRequest.current;
         const draft = editorRef.current?.prepareSave();
         if (!draft) {
             closeSaveDialogs();
             return;
         }
         setEditorDraft(applyEditorDraft(draft));
-        setPendingDestination(destination);
         setRestoreArchivedOnSave(true);
-        setShowUnsavedModal(false);
-        setShowSaveOptions(true);
-    }, [applyEditorDraft, closeSaveDialogs, setEditorDraft, setPendingDestination, setShowSaveOptions, setShowUnsavedModal]);
+        setSaveDialog({ kind: 'options', destination });
+    }, [applyEditorDraft, closeSaveDialogs, setEditorDraft, setSaveDialog]);
 
     const handleSaveRequest = useCallback(() => requestSave(historyDestination), [requestSave]);
-    const handleUnsavedSave = () => requestSave(pendingDestination ?? historyDestination);
     const handleConfirmSave = async (mode: SaveMode) => {
-        if (!editorDraft || confirmingSave.current) return;
+        if (!editorDraft || saveDialog?.kind !== 'options' || confirmingSave.current) return;
         confirmingSave.current = true;
         setSavingDraft(true);
+        const request = ++navigationRequest.current;
         try {
             const saved = await handleSaveEstimate(editorDraft, mode, newChain, restoreArchivedOnSave);
-            const target = pendingDestination ?? historyDestination;
+            if (request !== navigationRequest.current) return;
+            const target = saveDialog.destination;
             closeSaveDialogs();
             if (saved) {
                 // Leave the saved form even if the chosen document's price list is unavailable.
                 if (target.kind === 'edit') goToView(View.HISTORY);
-                await followDestination(target);
+                void followDestination(target, request);
             }
         } finally {
             confirmingSave.current = false;
@@ -1487,9 +1493,10 @@ const App: React.FC = () => {
     };
 
     const handleUnsavedDiscard = () => {
-        const target = pendingDestination ?? historyDestination;
+        if (saveDialog?.kind !== 'unsaved') return;
+        const target = saveDialog.destination;
         closeSaveDialogs();
-        void followDestination(target);
+        void followDestination(target, ++navigationRequest.current);
     };
     const handleSaveDialogKeyDown = (event: React.KeyboardEvent) => {
         if (event.key === 'Escape' && !confirmingSave.current) closeSaveDialogs();
@@ -1513,15 +1520,15 @@ const App: React.FC = () => {
 
     const handleGeneratePdf = useCallback(async (estimate: Estimate) => {
         const request = ++navigationRequest.current;
-        const selected = await readSavedEstimate(estimate.id);
+        const selected = await readSavedEstimate(estimate.id, request);
         if (selected && request === navigationRequest.current) openPdfOptions(selected, false);
     }, [openPdfOptions, readSavedEstimate]);
 
     const handleEditorPdf = useCallback(() => {
-        if (!editorRef.current) return;
-        editorRef.current.flushDraft();
-        if (editorDraftRef.current) openPdfOptions(editorDraftRef.current, true);
-    }, [openPdfOptions]);
+        ++navigationRequest.current;
+        const draft = readEditorDraft();
+        if (draft) openPdfOptions(draft, true);
+    }, [openPdfOptions, readEditorDraft]);
 
     const handlePdfStyleSelect = useCallback(async (style: 'simple' | 'colored' | 'word-contract', title: string) => {
         if (!pendingExportEstimate) return;
@@ -2355,7 +2362,7 @@ const App: React.FC = () => {
                     </Suspense>
                 )}
             </main>
-            {showSaveOptions && (
+            {saveDialog?.kind === 'options' && (
                 <div
                     className="fixed inset-0 bg-black/40 flex items-center justify-center z-50"
                     role="dialog"
@@ -2402,7 +2409,7 @@ const App: React.FC = () => {
                     </FocusLock>
                 </div>
             )}
-            {showUnsavedModal && (
+            {saveDialog?.kind === 'unsaved' && (
                 <div
                     className="fixed inset-0 bg-black/30 flex items-center justify-center z-40"
                     role="dialog"
@@ -2415,7 +2422,7 @@ const App: React.FC = () => {
                             <p className="text-sm text-text-secondary mb-4">Сохранить правки в текущей смете перед переходом?</p>
                             <div className="flex flex-col gap-3">
                                 <button
-                                    onClick={handleUnsavedSave}
+                                    onClick={() => requestSave(saveDialog.destination)}
                                     className="w-full bg-primary text-white py-2 rounded-md font-semibold"
                                 >
                                     Сохранить изменения и продолжить
