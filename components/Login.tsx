@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { IconGoogle } from '@devigner-ui/icons';
 
 type LoginProps = {
+  children?: React.ReactNode;
   onLogin?: (username: string, password: string) => Promise<void> | void;
   onGoogleLogin: () => Promise<void> | void;
   onEmailLogin?: (email: string, password: string) => Promise<void> | void;
@@ -10,7 +11,7 @@ type LoginProps = {
   useSupabaseAuth?: boolean;
 };
 
-const Login: React.FC<LoginProps> = ({ onLogin, onGoogleLogin, onEmailLogin, onEmailSignup, onResetPassword, useSupabaseAuth = false }) => {
+const Login: React.FC<LoginProps> = ({ children, onLogin, onGoogleLogin, onEmailLogin, onEmailSignup, onResetPassword, useSupabaseAuth = false }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -207,6 +208,7 @@ const Login: React.FC<LoginProps> = ({ onLogin, onGoogleLogin, onEmailLogin, onE
             </button>
           </div>
         )}
+        {children && <div className="mt-4 border-t border-border pt-3">{children}</div>}
       </div>
 
       {showSignupModal && (

@@ -4,11 +4,6 @@ import { IconYoutube } from '@devigner-ui/icons';
 
 import frameDrawing from '../assets/landing-frame.png';
 
-type LandingPageProps = {
-    onOpenLogin: () => void;
-    onOfflineMode?: () => void;
-};
-
 // Брендовых иконок VK и Telegram в @devigner-ui/icons@3.6.0 нет — глифы остаются
 // inline; YouTube заменён на IconYoutube из пакета (R01.1).
 const VkGlyph: React.FC = () => (
@@ -67,7 +62,7 @@ const SocialLens: React.FC = () => {
     );
 };
 
-const LandingPage: React.FC<LandingPageProps> = ({ onOpenLogin, onOfflineMode }) => (
+const LandingPage: React.FC<{ children: React.ReactNode }> = ({ children }) => (
     <div className="mx-auto flex min-h-screen min-h-[100svh] w-full max-w-8xl flex-col bg-background px-6 text-text-primary sm:px-12 lg:px-20">
         <main className="grid flex-1 content-center items-center gap-6 py-6 md:grid-cols-[1fr_1.15fr] md:gap-10 md:py-12">
             <div className="md:pl-4">
@@ -85,23 +80,8 @@ const LandingPage: React.FC<LandingPageProps> = ({ onOpenLogin, onOfflineMode })
                 <h1 className="mt-1 text-[clamp(3.75rem,8vw,7.5rem)] font-semibold leading-none tracking-[-0.05em]">
                     Сметы
                 </h1>
-                <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-2 sm:mt-10 sm:gap-x-7">
-                    <button
-                        type="button"
-                        onClick={onOpenLogin}
-                        className="inline-flex min-h-[48px] items-center justify-center rounded-md bg-primary px-8 font-semibold text-white transition-colors hover:bg-primary-hover focus-visible:outline-offset-4 focus-visible:outline-primary"
-                    >
-                        Войти
-                    </button>
-                    {onOfflineMode && (
-                        <button
-                            type="button"
-                            onClick={onOfflineMode}
-                            className="min-h-[48px] rounded-sm font-medium text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-primary"
-                        >
-                            Работать офлайн
-                        </button>
-                    )}
+                <div className="mt-7 sm:mt-10">
+                    {children}
                 </div>
             </div>
             <img

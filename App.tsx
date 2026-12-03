@@ -15,6 +15,8 @@ import Login from './components/Login';
 import ProfileModal from './components/ProfileModal';
 import ErrorBoundary from './components/ErrorBoundary';
 import LandingPage from './components/LandingPage.tsx';
+import EntryActions from './components/EntryActions';
+import { useOfflineEntry } from './hooks/useOfflineEntry';
 import UpdateBanner from './components/UpdateBanner';
 import WikiSkeleton from './components/Wiki/WikiSkeleton';
 import AppLoadingSkeleton from './components/AppLoadingSkeleton';
@@ -300,6 +302,7 @@ const App: React.FC = () => {
     const setSaveError = useCallback((v: React.SetStateAction<string | null>) => setSaveState(p => ({ ...p, saveError: typeof v === 'function' ? (v as (prev: string | null) => string | null)(p.saveError) : v })), []);
     const handleEnterOfflineMode = useCallback(() => {
         if (!useSupabaseAuth) {
+            setShowLoginModal(false);
             setOfflineMode(true);
             return;
         }
@@ -310,12 +313,15 @@ const App: React.FC = () => {
             return;
         }
         setSupabaseUser(rememberedUser);
+        setShowLoginModal(false);
         setOfflineMode(true);
     }, [setOfflineMode, setShowLoginModal, setSupabaseUser, useSupabaseAuth]);
     const recoveryIntent = recoveryRequired || hasRecoveryFlagInUrl();
     const isAuthenticated = useMemo(() => {
         return (Boolean(supabaseUser) || (!useSupabaseAuth && offlineModeRaw)) && !recoveryIntent;
     }, [supabaseUser, offlineModeRaw, recoveryIntent, useSupabaseAuth]);
+    const entryUserId = !isAuthenticated && useSupabaseAuth ? getOfflineUser()?.id ?? null : null;
+    const offlineEntry = useOfflineEntry(entryUserId, useSupabaseAuth);
     const displayName = useMemo(() => {
         if (supabaseUser) {
             const meta = supabaseUser.user_metadata as Record<string, string | undefined> | undefined;
@@ -2187,13 +2193,22 @@ const App: React.FC = () => {
     ) : null;
 
     if (!isAuthenticated) {
+        const entryActions = {
+            offlineAvailable: offlineEntry.available,
+            hint: offlineEntry.hint,
+            onOfflineMode: handleEnterOfflineMode,
+        };
         return (
             <ErrorBoundary>
             <div className="min-h-screen bg-background text-text-primary">
-                <LandingPage onOpenLogin={() => setShowLoginModal(true)} onOfflineMode={handleEnterOfflineMode} />
+                <div inert={showLoginModal}>
+                    <LandingPage>
+                        <EntryActions {...entryActions} onOpenLogin={() => setShowLoginModal(true)} />
+                    </LandingPage>
+                </div>
                 {showLoginModal && (
-                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" role="dialog" aria-modal="true">
-                        <div className="relative w-full max-w-md">
+                    <div className="fixed inset-0 z-50 flex flex-col items-center overflow-y-auto bg-black/60 px-5 py-6" role="dialog" aria-label="Вход" aria-modal="true">
+                        <div className="relative my-auto w-full max-w-md">
                             <button
                                 type="button"
                                 onClick={() => setShowLoginModal(false)}
@@ -2208,20 +2223,9 @@ const App: React.FC = () => {
                                 onEmailSignup={handleEmailSignup}
                                 onResetPassword={handleResetPassword}
                                 useSupabaseAuth={useSupabaseAuth}
-                            />
-                            <div className="mt-4">
-                                <button
-                                    type="button"
-                                    onClick={handleEnterOfflineMode}
-                                    disabled={useSupabaseAuth && !getOfflineUser()}
-                                    className="w-full rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-amber-300 font-medium hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50 transition"
-                                >
-                                    Работать оффлайн
-                                </button>
-                                <p className="mt-2 text-center text-xs text-text-secondary">
-                                    Данные сохраняются локально. Синхронизация при восстановлении связи.
-                                </p>
-                            </div>
+                            >
+                                <EntryActions {...entryActions} />
+                            </Login>
                         </div>
                     </div>
                 )}
