@@ -46,6 +46,9 @@ test('keeps unsaved edits on cancel and opens the requested estimate after savin
     app = launched.app;
     const { page } = launched;
     await signIn(page);
+    const timezone = await page.context().newCDPSession(page);
+    await timezone.send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Moscow' });
+    await page.clock.setFixedTime(new Date('2026-12-02T21:30:00Z'));
     const runCommand = async (name: string) => {
       await page.keyboard.press('Control+k');
       const palette = page.getByRole('dialog', { name: 'Поиск и команды' });
@@ -53,17 +56,24 @@ test('keeps unsaved edits on cancel and opens the requested estimate after savin
       await palette.getByRole('option').first().click();
     };
     const client = page.getByPlaceholder('Имя клиента');
+    const date = page.getByLabel('Дата', { exact: true });
     const name = 'Два проекта E2E';
     await page.getByRole('button', { name: 'Создать смету', exact: true }).click();
+    await expect(date).toHaveValue('2026-12-03');
+    await date.fill('2026-12-09');
     await client.fill(name);
     await runCommand('Клиент E2E');
     await page.getByRole('button', { name: 'Отмена', exact: true }).click();
     await expect(client).toHaveValue(name);
+    await expect(date).toHaveValue('2026-12-09');
+    await timezone.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Los_Angeles' });
     await runCommand('Клиент E2E');
     await page.getByRole('button', { name: 'Сохранить изменения и продолжить' }).click();
     await page.getByRole('button', { name: 'Сохранить изменения в v1' }).click();
     await expect(client).toHaveValue('Клиент E2E');
+    await expect(date).toHaveValue('2026-07-13');
 
+    await timezone.send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Moscow' });
     await runCommand('Новая смета');
     await client.fill(name);
     await page.getByRole('button', { name: 'Сохранить смету', exact: true }).click();
@@ -73,6 +83,8 @@ test('keeps unsaved edits on cancel and opens the requested estimate after savin
     await expect.poll(() => rows().length).toBe(2);
     expect(rows().map(row => row.payload?.version)).toEqual([1, 1]);
     expect(new Set(rows().map(row => row.payload?.estimateNumber)).size).toBe(2);
+    await runCommand(name);
+    await expect(date).toHaveValue('2026-12-03');
   } finally {
     await app?.close().catch(() => undefined);
     await mock.close();

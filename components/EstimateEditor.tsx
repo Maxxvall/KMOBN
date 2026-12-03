@@ -3,6 +3,7 @@ import React, { useState, useMemo, useCallback, useEffect, useImperativeHandle, 
 import ReactDOM from 'react-dom';
 import { BoardMoisture, Estimate, EstimateItem, EstimateStatus, GenerationParams, EstimateCategory, EstimateSubgroup, Material, Work, WorkBundle, SectionId, normalizeKey, safeNumber } from '../types';
 import { ESTIMATE_CATEGORIES } from '../types';
+import { localDayKey } from '../services/calendarDate';
 import { CATALOG_CATEGORIES, getEstimateCategories, getSectionLabel, getSectionSubgroups, preserveEstimateSectionSnapshot, setEstimateSectionOrder } from '../services/estimateSections';
 import { IconAdd, IconCheck, IconChevronDown, IconChevronRight, IconClipboard, IconCopy, IconDoubleChevronDown, IconDoubleChevronUp, IconNote, IconRefresh, IconAlertTriangle, IconTrash } from '@devigner-ui/icons';
 import { ContextMenu, useContextMenu } from './ui/context-menu';
@@ -216,7 +217,7 @@ const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ r
         id: `sm-temp-${Date.now()}`,
         estimateNumber: `SM-${new Date().getFullYear()}-...`,
         client: '',
-        date: new Date().toISOString().split('T')[0],
+        date: localDayKey(new Date()),
         status: EstimateStatus.DRAFT,
         version: 1,
         items: [],

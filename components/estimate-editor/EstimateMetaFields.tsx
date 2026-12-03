@@ -1,5 +1,6 @@
 import { EstimateLabelsPicker } from '../EstimateLabelsPicker';
 import { useOptionalEstimateSections } from '../../contexts/EstimateSectionsContext';
+import { localDayKey } from '../../services/calendarDate';
 import { getEffectiveEstimateLabelIds, MAX_ESTIMATE_LABELS } from '../../services/estimateLabels';
 import React from 'react';
 import { Estimate, EstimateStatus } from '../../types';
@@ -33,7 +34,7 @@ export const EstimateMetaFields: React.FC<EstimateMetaFieldsProps> = ({ estimate
                 <span className={`mb-1 ${fieldLabelStyles}`}>Дата</span>
                 <input
                     type="date"
-                    value={estimate.date}
+                    value={localDayKey(estimate.date)}
                     onChange={(e) => setEstimate({ ...estimate, date: e.target.value })}
                     className={`${fieldClass} tabular-nums`}
                 />
