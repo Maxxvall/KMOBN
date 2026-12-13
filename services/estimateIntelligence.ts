@@ -51,12 +51,14 @@ const parseDateMs = (v: any): number => {
   return Number.isFinite(ms) ? ms : 0;
 };
 
+export const estimateVersionKey = (estimate: Estimate): string =>
+  estimate.estimateNumber ? `num:${estimate.estimateNumber}` : (estimate.parentId || estimate.id);
+
 export function getLatestEstimateVersions(estimates: Estimate[]): Estimate[] {
   const latestByRoot = new Map<string, Estimate>();
   for (const e of (estimates || [])) {
     if (!e) continue;
-    // Unified grouping key: prefer estimateNumber, then parentId, then id
-    const rootId = e.estimateNumber ? `num:${e.estimateNumber}` : (e.parentId || e.id);
+    const rootId = estimateVersionKey(e);
     const prev = latestByRoot.get(rootId);
     if (!prev) {
       latestByRoot.set(rootId, e);

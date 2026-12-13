@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { Estimate } from '../../types';
 import { formatLocalDateRu } from '../../services/calendarDate';
+import { formatSqmProjectCount, type SqmBaseGroupStats } from '../../services/sqmAnalytics';
 import { Dialog } from './Dialog';
 import { I } from './art';
 import { formatRub } from './format';
@@ -11,7 +12,7 @@ interface Props {
   setListOpen: (open: boolean) => void;
   total: number;
   previous: number;
-  averagePrice: number | null;
+  warmShell: SqmBaseGroupStats | null;
   workShare: number | null;
   onOpenEstimate?: (id: string) => void;
 }
@@ -22,17 +23,18 @@ export const OverviewSummary: React.FC<Props> = ({
   setListOpen,
   total,
   previous,
-  averagePrice,
+  warmShell,
   workShare,
   onOpenEstimate,
 }) => {
   const [info, setInfo] = useState(false);
+  const [showWarmShell, setShowWarmShell] = useState(false);
   const [query, setQuery] = useState('');
-  const delta = previous ? Math.round(((total - previous) / previous) * 100) : null;
+  const delta = previous && rows.length ? Math.round(((total - previous) / previous) * 100) : null;
   const metrics = [
     ['doc', 'Смет за период', rows.length],
-    ['money', 'Средняя смета', formatRub(total / rows.length)],
-    ['ruler', 'Средняя цена за м²', averagePrice === null ? '—' : formatRub(averagePrice)],
+    ['money', 'Средняя смета', rows.length ? formatRub(total / rows.length) : '—'],
+    ['ruler', 'Дома · тёплый контур', warmShell?.client ? formatRub(warmShell.client.median) + '/м²' : '—'],
     ['tools', 'Средняя доля работ', workShare === null ? '—' : `${workShare}%`],
   ] as const;
   const showList = () => {
@@ -48,7 +50,7 @@ export const OverviewSummary: React.FC<Props> = ({
         </button>
       </div>
       <div className="mainvalue">
-        {Math.round(total).toLocaleString('ru-RU')} <span>₽</span>
+        {rows.length ? <>{Math.round(total).toLocaleString('ru-RU')} <span>₽</span></> : '—'}
       </div>
       <div className="delta">
         {delta === null ? (
@@ -65,20 +67,25 @@ export const OverviewSummary: React.FC<Props> = ({
       </div>
       <div className="kpi">
         {metrics.map(([icon, label, value]) => (
-          <button className="row" key={label} onClick={showList}>
+          <button className="row" key={label} onClick={icon === 'ruler' ? () => setShowWarmShell(true) : showList}>
             <span>
               <I n={icon} />
-              {label}
+              {icon === 'ruler' ? (
+                <span className="!block text-left leading-tight">{label}
+                  <small className="block text-xs">Согласовано · {formatSqmProjectCount(warmShell?.entries.length ?? 0)}</small>
+                </span>
+              ) : label}
             </span>
             <strong>{value}</strong>
           </button>
         ))}
       </div>
-      {(listOpen || info) && (
+      {(listOpen || info || showWarmShell) && (
         <Dialog
           close={() => {
             setListOpen(false);
             setInfo(false);
+            setShowWarmShell(false);
             setQuery('');
           }}
         >
@@ -86,7 +93,7 @@ export const OverviewSummary: React.FC<Props> = ({
             <>
               <h2>Показатели за период</h2>
               <p>Оборот складывается из итогов последних версий неархивных смет. Платежи в расчёт не входят.</p>
-              <p>Для средней цены за м² берём цену за метр каждой сметы с указанной площадью.</p>
+              <p>Цена за м² относится только к согласованным типовым домам: тёплый контур без дополнений. Показываем медиану по проектам одного региона, для одного дома его цену.</p>
               <p>
                 Доля работ в каждой смете равна стоимости работ, делённой на сумму работ и материалов. Затем
                 рассчитываем среднее по сметам.
@@ -95,7 +102,10 @@ export const OverviewSummary: React.FC<Props> = ({
             </>
           ) : (
             <>
-              <h2>Сметы за период</h2>
+              <h2>{showWarmShell ? 'Тёплый контур · без дополнений' : 'Сметы за период'}</h2>
+              {showWarmShell && <p>{warmShell?.client
+                ? (warmShell.client.count === 1 ? 'Только один дом. Для сравнения пока мало данных.' : 'Медиана цены за м² по согласованным типовым домам.')
+                : 'Нет сопоставимой выборки. Проверьте статус, комплектацию и регион в разделе «Стоимость м² по комплектациям».'}</p>}
               <input
                 aria-label="Поиск по сметам"
                 placeholder="Номер или клиент"
@@ -103,7 +113,7 @@ export const OverviewSummary: React.FC<Props> = ({
                 onChange={(e) => setQuery(e.target.value)}
               />
               <div>
-                {rows
+                {(showWarmShell ? warmShell?.entries ?? [] : rows)
                   .filter((e) =>
                     `${e.client} ${e.estimateNumber}`.toLowerCase().includes(query.trim().toLowerCase()),
                   )
@@ -122,7 +132,7 @@ export const OverviewSummary: React.FC<Props> = ({
                       </span>
                       <span>
                         {formatRub(e.total)}
-                        {e.area > 0 && (
+                        {e.area > 0 && e.total > 0 && (
                           <small>
                             {e.area} м² · {formatRub(e.total / e.area)}/м²
                           </small>

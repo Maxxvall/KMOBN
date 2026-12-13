@@ -1,6 +1,5 @@
 import { Estimate, SectionId } from '../types';
-import { roundMoney } from './estimateActuals';
-import { calculateActualItemTotal } from './estimateActuals';
+import { calculateActualItemTotal, calculateVerifiedActualTotal, roundMoney } from './estimateActuals';
 import { calculateEstimateTotal } from './estimatePricing';
 
 export interface HouseAccuracySection {
@@ -14,6 +13,7 @@ export interface HouseAccuracySection {
 export interface HouseAccuracyOverall {
     sampleCount: number;
     medianDifferencePercent: number;
+    originalScopeDifferencePercent: number;
     lowDifferencePercent: number | null;
     highDifferencePercent: number | null;
 }
@@ -58,7 +58,7 @@ const latestHouseProjects = (estimates: Estimate[]): Estimate[] => {
             projects.set(estimate.houseProjectId, estimate);
         }
     }
-    return [...projects.values()];
+    return [...projects.values()].filter(estimate => !estimate.isArchived);
 };
 
 export function buildHouseAccuracyReport(estimates: Estimate[]): HouseAccuracyReport {
@@ -66,6 +66,7 @@ export function buildHouseAccuracyReport(estimates: Estimate[]): HouseAccuracyRe
     const excluded = { unfinishedOrUnverified: 0, incompatibleBasis: 0, incompleteActuals: 0, missingSnapshot: 0 };
     const sectionRatios = new Map<SectionId, number[]>();
     const overallRatios: number[] = [];
+    const originalScopeRatios: number[] = [];
     let verifiedProjectCount = 0;
     let eligibleProjectCount = 0;
 
@@ -85,6 +86,11 @@ export function buildHouseAccuracyReport(estimates: Estimate[]): HouseAccuracyRe
             continue;
         }
 
+        const verifiedTotal = calculateVerifiedActualTotal(estimate);
+        if (verifiedTotal === null) {
+            excluded.incompleteActuals += 1;
+            continue;
+        }
         const currentById = new Map(estimate.items.map(item => [item.id, item]));
         const categories = [...new Set(snapshot.result.items.map(item => item.category))];
         const projectSections: Array<{ category: SectionId; plan: number; actual: number }> = [];
@@ -104,9 +110,7 @@ export function buildHouseAccuracyReport(estimates: Estimate[]): HouseAccuracyRe
                 actual += currentActual;
             }
             if (!complete) break;
-            actual += estimate.items
-                .filter(item => item.isActualOnly && item.category === category && item.actual?.source === 'verified')
-                .reduce((sum, item) => sum + (calculateActualItemTotal(item) || 0), 0);
+            // Compare equivalent work for recommendations. New items belong only in the final bill.
             projectSections.push({ category, plan, actual });
         }
 
@@ -124,7 +128,10 @@ export function buildHouseAccuracyReport(estimates: Estimate[]): HouseAccuracyRe
             projectPlan += section.plan;
             projectActual += section.actual;
         }
-        if (projectPlan > 0) overallRatios.push(projectActual / projectPlan);
+        if (projectPlan > 0) {
+            overallRatios.push(verifiedTotal / projectPlan);
+            originalScopeRatios.push(projectActual / projectPlan);
+        }
     }
 
     const sections = [...sectionRatios.entries()]
@@ -143,6 +150,7 @@ export function buildHouseAccuracyReport(estimates: Estimate[]): HouseAccuracyRe
     const overall = overallRatios.length ? {
         sampleCount: overallRatios.length,
         medianDifferencePercent: round((median(overallRatios) - 1) * 100),
+        originalScopeDifferencePercent: round((median(originalScopeRatios) - 1) * 100),
         lowDifferencePercent: overallRatios.length >= 20 ? round((quantile(overallRatios, 0.1) - 1) * 100) : null,
         highDifferencePercent: overallRatios.length >= 20 ? round((quantile(overallRatios, 0.9) - 1) * 100) : null,
     } : null;

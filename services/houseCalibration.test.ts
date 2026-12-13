@@ -56,6 +56,31 @@ const completed = (index: number, ratio = 1.1): Estimate => {
 };
 
 describe('house accuracy report', () => {
+    it('distinguishes new cost from original scope even for a new section or a planned change', () => {
+        for (const isActualOnly of [true, false]) {
+            for (const category of [EstimateCategory.WALLS, EstimateCategory.ROOF]) {
+                const example = completed(1, 1);
+                example.items.push({
+                    ...example.items[0], id: 'new', category, isActualOnly,
+                    actual: { quantity: 1, price: 10_000, source: 'verified' },
+                });
+                const report = buildHouseAccuracyReport([example]);
+                expect(report.overall).toMatchObject({ medianDifferencePercent: 10, originalScopeDifferencePercent: 0 });
+                expect(report.sections).toHaveLength(1);
+                expect(report.sections[0].medianDifferencePercent).toBe(0);
+            }
+        }
+    });
+
+    it('rejects an incomplete new row or archived chain rather than giving a false result', () => {
+        const changed = completed(1, 1);
+        changed.items.push({ ...changed.items[0], id: 'extra', actual: undefined });
+        const removed = { ...completed(2), isArchived: true, version: 2 };
+        const report = buildHouseAccuracyReport([changed, completed(2), removed]);
+        expect(report.eligibleProjectCount).toBe(0);
+        expect(report.excluded.incompleteActuals).toBe(1);
+    });
+
     it('does not use unfinished, copied-plan, or incompatible cost actuals', () => {
         const unfinished = { ...completed(1), houseExecutionStatus: 'in-progress' as const };
         const cost = { ...completed(2), houseActualBasis: 'cost' as const };

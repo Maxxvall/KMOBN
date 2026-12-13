@@ -5,6 +5,7 @@ import {
   createSqmFieldPatch,
   detectSqmObjectType,
   formatSqmProjectCount,
+  warmShellReference,
   NEEDS_CHECK_REASON_LABELS,
   resolveSqmAreaBase,
   SQM_PACKAGE_LABELS,
@@ -233,6 +234,79 @@ describe('resolveSqmAreaBase', () => {
 
   it('без дополнений — база «дом»', () => {
     expect(resolveSqmAreaBase(estimate({}))).toBe('house');
+  });
+});
+
+describe('сопоставимые цены за м²', () => {
+  const approved = estimate({ id: 'v1', sqmPackage: 'warm-shell', area: 100, total: 3_000_000 });
+  const draft = { ...approved, id: 'v2', version: 2, status: EstimateStatus.DRAFT, area: 60 };
+  const sent = { ...draft, id: 'v3', version: 3, status: EstimateStatus.SENT, total: 1_800_000 };
+
+  it('согласованные версии не теряются за новым черновиком, статусы не смешиваются', () => {
+    const inputs = [approved, draft, sent, { ...draft, id: 'other', estimateNumber: 'other', total: 0 }];
+    const kpi = buildSqmAnalytics(inputs, filters()).groups['warm-shell'].house;
+    expect(kpi?.entries.map(row => row.id)).toEqual(['v1']);
+    expect(kpi?.client?.median).toBe(30_000);
+    const drafts = buildSqmAnalytics(inputs, filters({ status: EstimateStatus.DRAFT }));
+    expect(drafts.groups['warm-shell'].house?.client?.median).toBe(50_000);
+    expect(drafts.needsCheck[0].reason).toBe('no-total');
+    expect(buildSqmAnalytics(inputs, filters({ status: EstimateStatus.SENT })).groups['warm-shell'].house?.entries[0].id).toBe('v3');
+    expect(buildSqmAnalytics([approved, { ...draft, isArchived: true }], filters()).groups['warm-shell'].count).toBe(0);
+    expect(buildSqmAnalytics([approved, { ...sent, status: EstimateStatus.APPROVED }], filters()).groups['warm-shell'].count).toBe(1);
+  });
+
+  it('различает медиану, среднее по сметам и общую сумму на общую площадь', () => {
+    const b = { ...draft, status: EstimateStatus.APPROVED, id: 'b', estimateNumber: 'b' };
+    const pair = buildSqmAnalytics([approved, b], filters()).groups['warm-shell'].house;
+    expect(pair?.client?.median).toBe(40_000);
+    expect(pair?.weightedPrice).toBe(37_500);
+    const three = buildSqmAnalytics([approved, b, { ...approved, id: 'c', estimateNumber: 'c', total: 7_600_000 }], filters());
+    expect(three.groups['warm-shell'].house?.client).toMatchObject({ median: 50_000, average: 52_000, count: 3 });
+  });
+
+  it('не делит цену дома вместе с террасой на неподтверждённую площадь дома', () => {
+    const withTerrace = { ...approved, total: 3_400_000, items: [item(), item({ id: 'deck', name: 'Терраса', total: 400_000 })] };
+    const result = buildSqmAnalytics([withTerrace], filters());
+    expect(result.groups['warm-shell'].count).toBe(0);
+    expect(result.needsCheck[0].reason).toBe('needs-area-base');
+    expect(withTerrace.area).toBe(100);
+    const confirmed = buildSqmAnalytics([{ ...withTerrace, area: 120, sqmAreaBase: 'house-with-additions' }], filters());
+    expect(confirmed.groups['warm-shell'].houseWithAdditions?.client?.median).toBe(28_333);
+    expect(confirmed.groups['warm-shell'].house).toBeNull();
+  });
+
+  it('положительная сумма не скрывает отсутствие расценки в одной строке', () => {
+    const result = buildSqmAnalytics([{ ...approved, items: [item(), item({ id: 'blank', price: 0, total: 0 })] }], filters());
+    expect(result.groups['warm-shell'].count).toBe(0);
+    expect(result.needsCheck[0].reason).toBe('unpriced');
+  });
+
+  it('на обзор не попадают тёплые контуры разных регионов и неполные объекты', () => {
+    const a = { ...approved, region: 'Калуга' };
+    const b = { ...approved, id: 'b', estimateNumber: 'km-b', region: 'Москва' };
+    const partial = snapshot({ package: 'warm-shell' });
+    partial.result.scope.push({ id: 'foundation', status: 'partial', required: true, label: 'Фундамент', total: 0, itemCount: 0, details: [] });
+    const c = estimate({ id: 'c', estimateNumber: 'km-c', area: 100, total: 2_000_000, houseCalculationSnapshots: [partial] });
+    expect(warmShellReference(buildSqmAnalytics([a, b], filters()))).toBeNull();
+    expect(warmShellReference(buildSqmAnalytics([draft], filters({ status: EstimateStatus.DRAFT })))).toBeNull();
+    expect(warmShellReference(buildSqmAnalytics([{ ...a, buildingType: 'Баня' }], filters({ objectType: 'baths' })))).toBeNull();
+    const one = buildSqmAnalytics([a, c, draft], filters());
+    expect(warmShellReference(one)?.client?.median).toBe(30_000);
+    expect(one.needsCheck[0].reason).toBe('incomplete-scope');
+  });
+
+  it('не принимает часть расходов за полную себестоимость и не теряет цену клиента', () => {
+    const first = item({ actual: { quantity: 1, price: 3_000_000, source: 'verified' } });
+    const more = item({ id: 'new', isActualOnly: true, actual: { quantity: 1, price: 2_500_000, source: 'manual' } });
+    for (const extra of [more, item({ id: 'added' }), item({ id: 'bad', actual: { source: 'verified', price: -1, quantity: 1 } })]) {
+      const result = buildSqmAnalytics([{ ...approved, items: [first, extra],
+        houseExecutionStatus: 'actual-verified', houseActualBasis: 'cost' }], filters()).groups['warm-shell'].house;
+      expect(result?.cost).toBeNull();
+      expect(result?.client?.median).toBe(30_000);
+    }
+    const complete = buildSqmAnalytics([{ ...approved, items: [first, { ...more, actual: { ...more.actual, source: 'verified' } }],
+      houseExecutionStatus: 'actual-verified', houseActualBasis: 'cost' }], filters());
+    expect(complete.groups['warm-shell'].house?.cost?.median).toBe(55_000);
   });
 });
 

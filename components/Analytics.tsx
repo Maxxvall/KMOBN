@@ -7,8 +7,8 @@ import { formatRub } from './analytics/format';
 import { groupByPeriod, type PeriodPreset } from './analytics/period';
 import './analytics/analytics.css';
 import { Estimate, type SectionId } from '../types';
-import { filterToLatestEstimateVersions } from '../services/estimateIntelligence';
-import { type SqmFieldPatch } from '../services/sqmAnalytics';
+import { estimateVersionKey, filterToLatestEstimateVersions } from '../services/estimateIntelligence';
+import { buildSqmAnalytics, warmShellReference, type SqmFieldPatch } from '../services/sqmAnalytics';
 import { SqmByPackageSection } from './analytics/SqmByPackageSection';
 import { buildActualComparisons, calculateActualSummary, orderActualComparisonsForExport } from '../services/estimateActuals';
 import { getSectionLabel } from '../services/estimateSections';
@@ -420,26 +420,17 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
     }, [marginData]);
 
 
-    // Стоимость за м²
-    const costPerSqmData = useMemo(() => {
-        return estimatesInPeriod
-            .filter(e => e.area > 0)
-            .map(e => ({
-                date: dateKey(e.date),
-                costPerSqm: Math.round((e.total || 0) / e.area),
-                area: e.area,
-                total: e.total || 0,
-                buildingType: e.buildingType || 'Не указан',
-                estimateNumber: e.estimateNumber,
-            }))
-            .filter(d => d.date)
-            .sort((a, b) => a.date.localeCompare(b.date));
-    }, [estimatesInPeriod]);
-
-    const averageCostPerSqm = useMemo(() => {
-        if (!costPerSqmData.length) return 0;
-        return Math.round(costPerSqmData.reduce((s, d) => s + d.costPerSqm, 0) / costPerSqmData.length);
-    }, [costPerSqmData]);
+    // Архив закрывает всю цепочку даже за пределами периода. Новый черновик цену не отменяет.
+    const sqmRows = useMemo(() => {
+        const active = new Set(activeEstimates.map(estimateVersionKey));
+        const versions = estimates.filter(row => active.has(estimateVersionKey(row)));
+        return groupByPeriod(versions, periodPreset, customPeriodFrom, customPeriodTo, now).current;
+    }, [activeEstimates, estimates, periodPreset, customPeriodFrom, customPeriodTo, now]);
+    const approvedHouses = useMemo(() => buildSqmAnalytics(sqmRows, { objectType: 'houses' }), [sqmRows]);
+    const warmShell = useMemo(() => warmShellReference(approvedHouses), [approvedHouses]);
+    const costPerSqmData = useMemo(() => (warmShell?.entries ?? [])
+        .map(row => ({ date: dateKey(row.date), costPerSqm: row.clientPricePerSqm }))
+        .sort((a, b) => a.date.localeCompare(b.date)), [warmShell]);
 
     const previousTotal = useMemo(() => previousEstimates.reduce((sum, estimate) => sum + estimate.total, 0), [previousEstimates]);
 
@@ -1039,22 +1030,28 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                     {activeMode !== 'overview' && (selectedCategory || itemQuery || amountThreshold || categoryTableQuery || detailPreset !== 'all') && <button className="reset-link" onClick={resetFilters}>Сбросить фильтры</button>}
                 </nav>
                 {activeMode === 'overview' ? (
-                    !estimatesInPeriod.length ? (
+                    !estimatesInPeriod.length && !sqmRows.length ? (
                         <section className="empty panel">
-                            <h2>В этом периоде нет смет</h2>
+                            <h2>В этом периоде нет актуальных версий смет</h2>
                             <button className="box" onClick={() => selectPeriod('all')}>Показать всё время</button>
                         </section>
                     ) : (
                         <div className="overview-grid">
                             <OverviewSummary rows={estimatesInPeriod} total={totalEstimateValue} previous={previousTotal}
-                                averagePrice={costPerSqmData.length ? averageCostPerSqm : null}
+                                warmShell={warmShell}
                                 workShare={marginData.length ? averageMargin : null} onOpenEstimate={onOpenEstimate}
                                 listOpen={listOpen} setListOpen={setListOpen}/>
-                            <Trend rows={estimatesInPeriod} prev={previousEstimates} start={start} end={end}
-                                category={selectedCategory} clear={() => setSelectedCategory('')} sectionLabel={sectionLabel}/>
-                            <Structure rows={estimatesInPeriod} category={selectedCategory} setCategory={setSelectedCategory}
-                                open={() => setListOpen(true)} sectionLabel={sectionLabel}/>
-                            <SqmByPackageSection estimates={estimatesInPeriod} onUpdateSqmFields={onUpdateSqmFields}
+                            {estimatesInPeriod.length > 0 ? <>
+                                <Trend rows={estimatesInPeriod} prev={previousEstimates} start={start} end={end}
+                                    category={selectedCategory} clear={() => setSelectedCategory('')} sectionLabel={sectionLabel}/>
+                                <Structure rows={estimatesInPeriod} category={selectedCategory} setCategory={setSelectedCategory}
+                                    open={() => setListOpen(true)} sectionLabel={sectionLabel}/>
+                            </> : <section className="empty panel">
+                                <h2>В этом периоде есть только предыдущие версии смет</h2>
+                                <p>Они входят в расчёт цены за м² по статусу, но не в оборот по последним версиям.</p>
+                                <button className="box" onClick={() => selectPeriod('all')}>Показать всё время</button>
+                            </section>}
+                            <SqmByPackageSection estimates={sqmRows} approvedHouses={approvedHouses} onUpdateSqmFields={onUpdateSqmFields}
                                 onOpenEstimate={onOpenEstimate} periodLabel={kpiSubtitlePeriod}/>
                         </div>
                     )
@@ -1387,12 +1384,12 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                     </div>
                 )}
 
-                {costPerSqmData.length > 1 && (
+                {costPerSqmData.length > 1 && warmShell?.client && (
                     <div className="bg-surface border border-border rounded-xl p-6 shadow transition hover:shadow-xl">
                         <div className="flex items-center justify-between gap-3 mb-4">
                             <div>
-                                <h2 className="text-xl font-semibold text-text-primary">Стоимость квадратного метра</h2>
-                                <div className="text-xs text-text-secondary mt-1">Средняя: {formatRub(averageCostPerSqm)}/м²</div>
+                                <h2 className="text-xl font-semibold text-text-primary">Дома · тёплый контур без дополнений</h2>
+                                <div className="text-xs text-text-secondary mt-1">Медиана по согласованным сметам: {formatRub(warmShell.client.median)}/м²</div>
                             </div>
                         </div>
                         <ResponsiveContainer width="100%" height={chartHeight}>

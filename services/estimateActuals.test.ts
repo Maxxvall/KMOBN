@@ -6,6 +6,7 @@ import {
   orderActualComparisonsForExport,
   calculateActualSummary,
   copyPlanToActual,
+  invalidateChangedActuals,
   shouldShowActualRow,
 } from './estimateActuals';
 
@@ -35,6 +36,23 @@ const makeEstimate = (items: EstimateItem[]): Estimate => ({
 });
 
 describe('estimateActuals', () => {
+  it('invalidates a verified scope for changes to work or amounts, not notes or row order', () => {
+    const first = makeItem({ actual: { source: 'verified', price: 100, quantity: 10 } });
+    const second = makeItem({ ...first, id: 'i2' });
+    const saved: Estimate = { ...makeEstimate([first, second]), houseExecutionStatus: 'actual-verified', houseActualVerifiedAt: '2026-12-13' };
+    const edits = [[first], [first, second, makeItem({ id: 'third' })], ...[
+      { name: 'Новая работа' }, { quantity: 20 }, { price: 500 }, { unit: 'шт' }, { actual: undefined },
+    ].map(patch => [{ ...first, ...patch }, second])];
+    for (const items of edits) {
+      const changed = invalidateChangedActuals(saved, { ...saved, items });
+      expect(changed.houseExecutionStatus).toBe('completed');
+      expect(changed.houseActualVerifiedAt).toBeUndefined();
+      expect(changed.items).toEqual(items);
+    }
+    const reordered = { ...saved, items: [second, { ...first, note: 'Проверено' }] };
+    expect(invalidateChangedActuals(saved, reordered)).toBe(reordered);
+    expect(saved.houseActualVerifiedAt).toBe('2026-12-13');
+  });
   it('groups PlanFact export rows in estimate order without changing row values or screen order', () => {
     const estimate = makeEstimate([
       makeItem({ id: 'wall-1' }),

@@ -32,6 +32,7 @@ import {
     calculateActualSummary,
     calculateActualItemTotal,
     copyPlanToActual,
+    invalidateChangedActuals,
     shouldShowActualRow,
 } from '../services/estimateActuals';
 import { applyCatalogMaterialPrice, buildMaterialPriceIndex, calculateEstimateTotal, checkMaterialPrice, type MaterialPriceCheck } from '../services/estimatePricing';
@@ -187,7 +188,7 @@ const applyNumericDraft = (estimate: Estimate, draft: NumericDraft | null): Esti
     const updated = { ...item, [draft.field]: value };
     updated.total = (updated.quantity || 0) * (updated.price || 0);
     const items = estimate.items.map(row => row === item ? updated : row);
-    return { ...estimate, items, total: calculateEstimateTotal(items) };
+    return invalidateChangedActuals(estimate, { ...estimate, items, total: calculateEstimateTotal(items) });
 };
 
 const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ ref }) => {
@@ -240,6 +241,7 @@ const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ r
         const previous = estimateRef.current;
         let next = typeof update === 'function' ? update(previous) : update;
         if (next === previous) return;
+        next = invalidateChangedActuals(previous, next);
         if (next.items !== previous.items || next.selectedSections !== previous.selectedSections) {
             const document = sectionsDocumentRef.current;
             const before = getEstimateCategories(previous.items, previous.selectedSections, previous.sectionSnapshot, document);

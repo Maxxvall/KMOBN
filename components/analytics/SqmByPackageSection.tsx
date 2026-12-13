@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import type { Estimate, EstimateSqmAreaBase, HousePackageId } from '../../types';
+import { EstimateStatus, type Estimate, type EstimateSqmAreaBase, type HousePackageId } from '../../types';
 import { formatLocalDateRu } from '../../services/calendarDate';
 import {
   buildSqmAnalytics,
@@ -9,6 +9,7 @@ import {
   SQM_AREA_BASE_LABELS,
   SQM_PACKAGE_LABELS,
   SQM_PACKAGE_ORDER,
+  type SqmAnalyticsResult,
   type SqmFieldPatch,
   type SqmFilters,
   type SqmNeedsCheckEntry,
@@ -20,6 +21,7 @@ import { formatRub as rub } from './format';
 
 export interface SqmByPackageSectionProps {
   estimates: Estimate[];
+  approvedHouses?: SqmAnalyticsResult;
   onUpdateSqmFields: (id: string, patch: SqmFieldPatch) => void;
   onOpenEstimate?: (id: string) => void;
   periodLabel?: string;
@@ -67,7 +69,7 @@ const ReviewAction: React.FC<{
   entry: SqmNeedsCheckEntry;
   onUpdate: SqmByPackageSectionProps['onUpdateSqmFields'];
 }> = ({ entry, onUpdate }) => {
-  if (entry.reason === 'no-area' || entry.reason === 'no-total') return <div>{NEEDS_CHECK_REASON_LABELS[entry.reason]}</div>;
+  if (entry.reason === 'no-area' || entry.reason === 'no-total' || entry.reason === 'unpriced') return <div>{NEEDS_CHECK_REASON_LABELS[entry.reason]}</div>;
   if (entry.reason === 'needs-area-base') {
     return <AreaBaseSelect onSelect={areaBase => onUpdate(entry.id, createSqmFieldPatch({ areaBase }))} />;
   }
@@ -96,13 +98,21 @@ const ProjectFilters: React.FC<{
     }
     const choice = data.get('region');
     const region = choice === 'none' ? null : options.find(name => choice === `region:${name}`);
-    apply({ objectType: filters.objectType, region, areaMin, areaMax });
+    const status = Object.values(EstimateStatus).find(value => value === data.get('status'));
+    apply({ objectType: filters.objectType, region, areaMin, areaMax, status });
   };
   const selectedRegion = filters.region === undefined ? '' : filters.region === null ? 'none' : `region:${filters.region}`;
   const options = filters.region && !regions.includes(filters.region) ? [filters.region, ...regions] : regions;
   return (
     <form onSubmit={submit}>
       <h2>Отбор типовых проектов</h2>
+      <label>Статус сметы
+        <select name="status" defaultValue={filters.status ?? EstimateStatus.APPROVED}>
+          <option>{EstimateStatus.APPROVED}</option>
+          <option>{EstimateStatus.SENT}</option>
+          <option>{EstimateStatus.DRAFT}</option>
+        </select>
+      </label>
       <label>Регион
         <select name="region" defaultValue={selectedRegion}>
           <option value="">Все регионы</option>
@@ -131,17 +141,21 @@ type Panel = 'filters' | 'review' | 'help' | HousePackageId;
 
 export const SqmByPackageSection: React.FC<SqmByPackageSectionProps> = ({
   estimates,
+  approvedHouses,
   onUpdateSqmFields,
   onOpenEstimate,
   periodLabel,
 }) => {
   const [filters, setFilters] = useState<SqmFilters>({ objectType: 'houses' });
   const [panel, setPanel] = useState<Panel | null>(null);
-  const { groups, needsCheck, regions } = useMemo(() => buildSqmAnalytics(estimates, filters), [estimates, filters]);
+  const status = filters.status ?? EstimateStatus.APPROVED;
+  const hasBounds = filters.areaMin !== undefined || filters.areaMax !== undefined;
+  const filtered = filters.region !== undefined || hasBounds || status !== EstimateStatus.APPROVED;
+  const { groups, needsCheck, regions } = useMemo(() =>
+    !filtered && filters.objectType === 'houses' && approvedHouses ? approvedHouses : buildSqmAnalytics(estimates, filters),
+  [approvedHouses, estimates, filtered, filters]);
   const selected = panel && panel !== 'filters' && panel !== 'help' && panel !== 'review' ? groups[panel] : null;
   const empty = !SQM_PACKAGE_ORDER.some(pkg => groups[pkg].count);
-  const hasBounds = filters.areaMin !== undefined || filters.areaMax !== undefined;
-  const filtered = filters.region !== undefined || hasBounds;
   const regionLabel = filters.region === null ? 'Без региона' : filters.region ?? 'Все регионы';
   const preview = needsCheck.slice(0, 2);
   const onlyPackages = preview.every(entry => ['none', 'ambiguous', 'hint'].includes(entry.reason));
@@ -185,7 +199,7 @@ export const SqmByPackageSection: React.FC<SqmByPackageSectionProps> = ({
           </div>
         </div>
         <div className="meta" title={periodLabel}>
-          Типовые проекты · {regionLabel}
+          Статус: {status} · {regionLabel}
           {hasBounds && ` · ${filters.areaMin ?? 0}–${filters.areaMax ?? '∞'} м²`}
         </div>
         {empty && preview.length > 0 ? (
@@ -200,6 +214,7 @@ export const SqmByPackageSection: React.FC<SqmByPackageSectionProps> = ({
                     {entry.client}{item && item.area > 0 && Number.isFinite(item.area) && ` · ${item.area} м²`}
                     <small>{entry.estimateNumber}{item && item.total > 0 && Number.isFinite(item.total) && ` · ${rub(item.total)}`}</small>
                     {hint && <small>Предложено · {SQM_PACKAGE_LABELS[hint]}</small>}
+                    {entry.reason === 'incomplete-scope' && <small>Проверьте состав сметы</small>}
                   </button>
                   <ReviewAction entry={entry} onUpdate={onUpdateSqmFields} />
                 </div>
@@ -257,7 +272,8 @@ export const SqmByPackageSection: React.FC<SqmByPackageSectionProps> = ({
                 return (
                   <div className="record" key={entry.id}>
                     {estimateLink(entry)}
-                    {entry.reason !== 'no-area' && entry.reason !== 'no-total' && <p>{NEEDS_CHECK_REASON_LABELS[entry.reason]}</p>}
+                    {!['no-area', 'no-total', 'unpriced'].includes(entry.reason) && <p>{NEEDS_CHECK_REASON_LABELS[entry.reason]}</p>}
+                    {entry.reason === 'needs-area-base' && <p>Площадь и сумма должны включать одни и те же работы. Если сумма с террасой, а площадь без неё, сначала уточните смету.</p>}
                     {hint && (
                       <button
                         type="button"
@@ -284,16 +300,18 @@ export const SqmByPackageSection: React.FC<SqmByPackageSectionProps> = ({
                 const { client, cost } = group;
                 return (
                   <div key={group.areaBase}>
-                    <p>Площадь {SQM_AREA_BASE_LABELS[group.areaBase]} · {formatSqmProjectCount(client.count)}</p>
+                    <p>{status} · Площадь {SQM_AREA_BASE_LABELS[group.areaBase]} · {formatSqmProjectCount(client.count)}</p>
                     <div className="row">
                       <b>{client.count > 1 ? 'Медиана' : 'Цена клиента'}</b><strong>{rub(client.median)}/м²</strong>
                     </div>
                     {client.count > 1 && (
                       <>
                         <p>Диапазон от {rub(client.min)} до {rub(client.max)}/м²</p>
-                        <p>Среднее {rub(client.average)}/м²</p>
+                        <p>Среднее по сметам {rub(client.average)}/м²</p>
+                        <p>Общая сумма ÷ общая площадь: {rub(group.weightedPrice)}/м²</p>
                       </>
                     )}
+                    {client.count === 1 && <p>Один проект, для сравнения пока мало данных.</p>}
                     {cost && <p>Себестоимость по подтверждённому факту · {rub(cost.median)}/м² · {formatSqmProjectCount(cost.count)}</p>}
                     {group.entries.map(entry => (
                       <div className="record" key={entry.id}>
@@ -329,8 +347,9 @@ export const SqmByPackageSection: React.FC<SqmByPackageSectionProps> = ({
           {panel === 'help' && (
             <div>
               <h2>Цена за м²</h2>
-              <p>Делим сумму каждой типовой сметы на её площадь. Для нескольких сопоставимых проектов показываем медиану, для одного — его цену.</p>
-              <p>Площади с дополнениями и без них считаем отдельно. Себестоимость выводим только по подтверждённому факту.</p>
+              <p>Берём последнюю типовую смету выбранного статуса за период. По умолчанию только согласованные. Черновики и отправленные доступны отдельно в фильтрах.</p>
+              <p>Делим цену каждого проекта на площадь того же состава. На карточке медиана, для одного проекта его цена. При общем расчёте на площадь больший дом имеет больший вес.</p>
+              <p>Дома с дополнениями и без них считаем отдельно. Себестоимость выводим только при подтверждённых расходах по всем позициям.</p>
               <p>Это ориентиры по нашим сметам, а не гарантированная цена строительства.</p>
             </div>
           )}

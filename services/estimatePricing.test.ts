@@ -272,6 +272,17 @@ describe('applyCatalogMaterialPrice', () => {
 });
 
 describe('recalculateEstimateWorkPrices', () => {
+  it('requires rechecking verified actuals only after a work rate really changes', () => {
+    const work = makeItem({ subgroup: EstimateSubgroup.WORKS, catalogWorkId: 'w', price: 200, quantity: 1, total: 200 });
+    const draft = { ...makeEstimate([work]), houseExecutionStatus: 'actual-verified' as const, houseActualVerifiedAt: '2026-12-13' };
+    const entry = { id: 'w', name: work.name, category: EstimateCategory.WALLS, price: 200 };
+    expect(recalculateEstimateWorkPrices(draft, [entry]).houseExecutionStatus).toBe('actual-verified');
+    const updated = recalculateEstimateWorkPrices(draft, [{ ...entry, price: 230 }]);
+    expect(updated.houseExecutionStatus).toBe('completed');
+    expect(updated.houseActualVerifiedAt).toBeUndefined();
+    expect(draft.houseExecutionStatus).toBe('actual-verified');
+  });
+
   it('keeps material snapshots and refreshes only linked work prices', () => {
     const material = makeItem({ catalogMaterialId: 'material-1' });
     const work = makeItem({

@@ -1,4 +1,5 @@
 import { Estimate, EstimateItem, EstimateSubgroup, Material, Work, normalizeKey } from '../types';
+import { invalidateChangedActuals } from './estimateActuals';
 
 // Single owner of the estimate total: the estimate total is always the sum
 // of item totals, never a second quantity × price pass over the rows.
@@ -111,11 +112,11 @@ export const applyCatalogMaterialPrice = (
     : item);
 
   return {
-    estimate: {
+    estimate: invalidateChangedActuals(estimate, {
       ...estimate,
       items,
       total: calculateEstimateTotal(items),
-    },
+    }),
     check,
     changed: true,
   };
@@ -145,10 +146,10 @@ export const recalculateEstimateWorkPrices = (estimate: Estimate, works: Work[])
     };
   });
 
-  return {
+  return invalidateChangedActuals(estimate, {
     ...estimate,
     items,
     total: calculateEstimateTotal(items),
     needsPriceUpdate: false,
-  };
+  });
 };

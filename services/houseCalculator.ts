@@ -326,7 +326,7 @@ const itemKind = (item: EstimateItem): ItemKind => {
     return 'structure';
 };
 
-const additionType = (item: EstimateItem): HouseAdditionType | null => {
+export const additionType = (item: Pick<EstimateItem, 'name' | 'note'>): HouseAdditionType | null => {
     const text = normalize(`${item.name} ${item.note || ''}`);
     if (text.includes('террас')) return 'terrace';
     if (text.includes('крыльц')) return 'porch';

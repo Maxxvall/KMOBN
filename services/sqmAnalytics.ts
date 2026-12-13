@@ -1,9 +1,9 @@
 import type { Estimate, EstimateSqmAreaBase, HousePackageId } from '../types';
-import { normalizeRussianLower } from '../types';
+import { EstimateStatus, normalizeRussianLower } from '../types';
 import { filterToLatestEstimateVersions } from './estimateIntelligence';
 import { isTypicalProject } from './estimateLabels';
-import { HOUSE_PACKAGE_MATCHERS } from './houseCalculator';
-import { calculateActualItemTotal } from './estimateActuals';
+import { additionType, HOUSE_PACKAGE_MATCHERS } from './houseCalculator';
+import { calculateVerifiedActualTotal } from './estimateActuals';
 
 // Домен «цена м² по комплектациям» для блока аналитики. Чистые функции:
 // buildSqmAnalytics никогда не изменяет входные сметы и не пишет в них ничего —
@@ -24,6 +24,7 @@ export interface SqmCompletionState {
 
 export interface SqmFilters {
   objectType: SqmObjectType;
+  status?: EstimateStatus;
   /** undefined — все регионы; null — только сметы без региона; строка — конкретный регион. */
   region?: string | null;
   areaMin?: number;
@@ -58,6 +59,8 @@ export interface SqmBaseGroupStats {
   entries: SqmProjectEntry[];
   /** Метрика «по цене для клиента» (итог сметы ÷ площадь). */
   client: SqmMetricStats | null;
+  /** Суммарная цена ÷ суммарная площадь той же выборки, до округления. */
+  weightedPrice: number;
   /** Метрика «по себестоимости» (верифицированный actual). Нет данных — null. */
   cost: SqmMetricStats | null;
 }
@@ -69,7 +72,7 @@ export interface SqmGroupStats {
   houseWithAdditions: SqmBaseGroupStats | null;
 }
 
-export type SqmNeedsCheckReason = 'no-area' | 'no-total' | 'needs-area-base' | 'ambiguous' | 'hint' | 'none';
+export type SqmNeedsCheckReason = 'no-area' | 'no-total' | 'unpriced' | 'incomplete-scope' | 'needs-area-base' | 'ambiguous' | 'hint' | 'none';
 
 export interface SqmNeedsCheckEntry {
   id: string;
@@ -82,6 +85,8 @@ export interface SqmNeedsCheckEntry {
 }
 
 export interface SqmAnalyticsResult {
+  status: EstimateStatus;
+  objectType: SqmObjectType;
   groups: Record<HousePackageId, SqmGroupStats>;
   needsCheck: SqmNeedsCheckEntry[];
   regions: string[];
@@ -115,6 +120,8 @@ export const SQM_AREA_BASE_LABELS: Record<EstimateSqmAreaBase, string> = {
 export const NEEDS_CHECK_REASON_LABELS: Record<SqmNeedsCheckReason, string> = {
   'no-area': 'нет площади',
   'no-total': 'нет итога',
+  unpriced: 'проверьте цены и объёмы в смете',
+  'incomplete-scope': 'в исходном расчёте есть пропуски. Проверьте смету и подтвердите реальную комплектацию',
   'needs-area-base': 'площадь без дополнений или с дополнениями?',
   ambiguous: 'неоднозначная комплектация',
   hint: 'предложено по фразе — подтвердите',
@@ -190,29 +197,15 @@ export function classifySqmCompletion(estimate: Estimate): SqmCompletionState {
   return { state: 'hint', package: resolved };
 }
 
-/** База площади: сохранённая → «дом» как указано; снапшот с дополнениями требует подтверждения (R05/R06). */
+/** Дополнения в ручных сметах — повод спросить, не основание автоматически вычитать цену или площадь. */
 export function resolveSqmAreaBase(estimate: Estimate): EstimateSqmAreaBase | undefined {
   if (estimate.sqmAreaBase) return estimate.sqmAreaBase;
-  if (snapshotHasAdditions(estimate)) return undefined;
+  if (snapshotHasAdditions(estimate) || estimate.items?.some(item => !item.isActualOnly && additionType(item))
+    || (detectSqmObjectType(estimate.buildingType) === 'houses' && additionType({ name: estimate.buildingType }))) return undefined;
   return 'house';
 }
 
 const isConfirmedPackage = (state: SqmCompletionStateName): boolean => state === 'confirmed' || state === 'explicit';
-
-/** Себестоимость — только объявленная база «cost» и верифицированный факт на позициях (R14, notes.md §Данные). */
-const costTotalOf = (estimate: Estimate): number | null => {
-  if (estimate.houseActualBasis !== 'cost' || estimate.houseExecutionStatus !== 'actual-verified') return null;
-  let sum = 0;
-  let any = false;
-  for (const item of estimate.items ?? []) {
-    if (item.actual?.source !== 'verified') continue;
-    const total = calculateActualItemTotal(item);
-    if (total == null) continue;
-    sum += total;
-    any = true;
-  }
-  return any && sum > 0 ? sum : null;
-};
 
 const medianOf = (values: number[]): number => {
   const sorted = [...values].sort((left, right) => left - right);
@@ -237,10 +230,12 @@ const statsOf = (values: number[]): SqmMetricStats | null => {
 const NEEDS_CHECK_REASON_PRIORITY: Record<SqmNeedsCheckReason, number> = {
   'no-area': 0,
   'no-total': 1,
-  'needs-area-base': 2,
-  ambiguous: 3,
-  hint: 4,
-  none: 5,
+  unpriced: 2,
+  'incomplete-scope': 3,
+  'needs-area-base': 3,
+  ambiguous: 4,
+  hint: 5,
+  none: 6,
 };
 
 const dateMsOf = (value: string): number => {
@@ -249,7 +244,10 @@ const dateMsOf = (value: string): number => {
 };
 
 export function buildSqmAnalytics(estimates: Estimate[], filters: SqmFilters): SqmAnalyticsResult {
-  const pool = filterToLatestEstimateVersions(Array.isArray(estimates) ? estimates : [])
+  // Select the last version of the chosen status within the period; an archived chain stays hidden.
+  const status = filters.status ?? EstimateStatus.APPROVED;
+  const pool = filterToLatestEstimateVersions((Array.isArray(estimates) ? estimates : [])
+    .filter(row => row.status === status || row.isArchived))
     .filter(current => isTypicalProject(current));
 
   const regions = [...new Set(pool
@@ -284,13 +282,16 @@ export function buildSqmAnalytics(estimates: Estimate[], filters: SqmFilters): S
     const hasArea = Number.isFinite(current.area) && current.area > 0;
     const hasTotal = Number.isFinite(current.total) && current.total > 0;
 
-    if (!hasArea || !hasTotal) {
+    const unpriced = current.items?.some(row => !row.isActualOnly && (
+      !Number.isFinite(row.quantity) || row.quantity <= 0 || !Number.isFinite(row.price) || row.price <= 0
+      || !Number.isFinite(row.total) || row.total <= 0));
+    if (!hasArea || !hasTotal || unpriced) {
       needsCheck.push({
         id: entryId,
         estimateNumber: current.estimateNumber,
         client: current.client,
         date: current.date,
-        reason: hasArea ? 'no-total' : 'no-area',
+        reason: !hasArea ? 'no-area' : !hasTotal ? 'no-total' : 'unpriced',
         completion: classifySqmCompletion(current),
         hasSnapshotAdditions: snapshotHasAdditions(current),
       });
@@ -299,6 +300,8 @@ export function buildSqmAnalytics(estimates: Estimate[], filters: SqmFilters): S
 
     const completion = classifySqmCompletion(current);
     const areaBase = resolveSqmAreaBase(current);
+    const incompleteScope = !current.sqmPackage && latestSnapshot(current)?.result?.scope
+      ?.some(section => section.required && section.status !== 'included');
 
     if (!areaBase) {
       needsCheck.push({
@@ -308,25 +311,26 @@ export function buildSqmAnalytics(estimates: Estimate[], filters: SqmFilters): S
         date: current.date,
         reason: 'needs-area-base',
         completion,
-        hasSnapshotAdditions: true,
+        hasSnapshotAdditions: snapshotHasAdditions(current),
       });
       continue;
     }
 
-    if (!isConfirmedPackage(completion.state) || !completion.package) {
+    if (incompleteScope || !isConfirmedPackage(completion.state) || !completion.package) {
       needsCheck.push({
         id: entryId,
         estimateNumber: current.estimateNumber,
         client: current.client,
         date: current.date,
-        reason: completion.state === 'ambiguous' || completion.state === 'none' ? completion.state : 'hint',
+        reason: incompleteScope ? 'incomplete-scope'
+          : completion.state === 'ambiguous' || completion.state === 'none' ? completion.state : 'hint',
         completion,
         hasSnapshotAdditions: snapshotHasAdditions(current),
       });
       continue;
     }
 
-    const costTotal = costTotalOf(current);
+    const costTotal = current.houseActualBasis === 'cost' ? calculateVerifiedActualTotal(current) : null;
     const entry: SqmProjectEntry = {
       id: entryId,
       estimateNumber: current.estimateNumber,
@@ -337,7 +341,7 @@ export function buildSqmAnalytics(estimates: Estimate[], filters: SqmFilters): S
       areaBaseConfirmed: Boolean(current.sqmAreaBase),
       total: current.total,
       clientPricePerSqm: Math.round(current.total / current.area),
-      costPerSqm: costTotal ? Math.round(costTotal / current.area) : null,
+      costPerSqm: costTotal !== null ? Math.round(costTotal / current.area) : null,
       completion,
       region: regionValue(current) || undefined,
     };
@@ -362,6 +366,8 @@ export function buildSqmAnalytics(estimates: Estimate[], filters: SqmFilters): S
         areaBase,
         entries,
         client: statsOf(entries.map(item => item.clientPricePerSqm)),
+        weightedPrice: Math.round(entries.reduce((sum, item) => sum + item.total, 0)
+          / entries.reduce((sum, item) => sum + item.area, 0)),
         cost: statsOf(entries.map(item => item.costPerSqm).filter((value): value is number => value != null)),
       };
     };
@@ -380,7 +386,15 @@ export function buildSqmAnalytics(estimates: Estimate[], filters: SqmFilters): S
     || dateMsOf(right.date) - dateMsOf(left.date)
   ));
 
-  return { groups, needsCheck, regions };
+  return { groups, needsCheck, regions, status, objectType: filters.objectType };
+}
+
+/** Overview is for approved houses without additions. Regions are mixed only via the explicit package filters. */
+export function warmShellReference(approvedHouses: SqmAnalyticsResult): SqmBaseGroupStats | null {
+  if (approvedHouses.status !== EstimateStatus.APPROVED || approvedHouses.objectType !== 'houses') return null;
+  const group = approvedHouses.groups['warm-shell'].house;
+  if (!group || new Set(group.entries.map(row => normalizeSqmText(row.region || ''))).size > 1) return null;
+  return group;
 }
 
 export function createSqmFieldPatch(options: { package?: HousePackageId; areaBase?: EstimateSqmAreaBase; confirmedAt?: string } = {}): SqmFieldPatch {

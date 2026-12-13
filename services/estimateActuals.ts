@@ -66,6 +66,36 @@ export const calculateActualItemTotal = (item: EstimateItem): number | null => {
   return roundMoney(safeNumber(item.actual?.quantity, 0) * safeNumber(item.actual?.price, 0));
 };
 
+// A saved verification flag may predate additional work. A partial fact is not a total.
+export const calculateVerifiedActualTotal = (estimate: Estimate): number | null => {
+  if (estimate.houseExecutionStatus !== 'actual-verified' || !estimate.items?.length) return null;
+  let sum = 0;
+  for (const item of estimate.items) {
+    if (item.actual?.source !== 'verified') return null;
+    const amount = calculateActualItemTotal(item);
+    if (amount == null || !Number.isFinite(amount)) return null;
+    sum += amount;
+  }
+  return Number.isFinite(sum) ? roundMoney(sum) : null;
+};
+
+// Keep amounts for rechecking, but do not certify a different scope with the previous approval.
+export const invalidateChangedActuals = (before: Estimate, next: Estimate): Estimate => {
+  if (before.houseExecutionStatus !== 'actual-verified' || next.houseExecutionStatus !== 'actual-verified') return next;
+  if (before.area === next.area && before.items.length === next.items.length) {
+    if (before.items === next.items) return next;
+    const byId = new Map(before.items.map(item => [item.id, item]));
+    const unchanged = next.items.every(item => {
+      const old = byId.get(item.id);
+      return old && old.name === item.name && old.category === item.category && old.subgroup === item.subgroup
+        && old.unit === item.unit && old.quantity === item.quantity && old.price === item.price && old.total === item.total
+        && old.isActualOnly === item.isActualOnly && old.actual === item.actual;
+    });
+    if (unchanged) return next;
+  }
+  return { ...next, houseExecutionStatus: 'completed', houseActualVerifiedAt: undefined };
+};
+
 export const buildActualItemComparison = (item: EstimateItem): ActualItemComparison => {
   const planTotal = calculatePlanItemTotal(item);
   const actualTotal = calculateActualItemTotal(item);
