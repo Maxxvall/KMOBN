@@ -85,6 +85,41 @@ describe('houseCalculator history selection', () => {
         expect(() => calculateHouseEstimate(input({ estimates: [banya] }))).toThrow('Типовые проекты');
     });
 
+    it('calculates all variants from a typical house with timber battens and imitation timber cladding', () => {
+        const house = estimate({
+            buildingType: 'Одноэтажный дачный дом',
+            items: [
+                item({ name: 'Брусок 50х50' }),
+                item({ id: 'cladding', name: 'Обшивка стен из имитации бруса' }),
+                item({ id: 'base', name: 'Обвязка из бруса' }),
+            ],
+        });
+
+        const variants = calculateHouseVariants(input({ estimates: [house] }));
+
+        expect(variants).toHaveLength(3);
+        for (const { result } of variants) {
+            expect(result.sourceEstimate).toBe(house);
+            expect(result.base).toBeGreaterThan(0);
+        }
+    });
+
+    it.each([
+        ['Дом из клеёного бруса', 'Монтаж кровли'],
+        ['Дом 6×8 из бруса', 'Монтаж кровли'],
+        ['Дом (клеёный брус)', 'Монтаж кровли'],
+        ['Дом', 'Возведение стен из бруса'],
+        ['Брусовой дом', 'Имитация бруса'],
+    ])('rejects a timber house and explains the type mismatch (%s, %s)', (buildingType, name) => {
+        const house = estimate({ buildingType, items: [item({ name })] });
+        expect(() => calculateHouseVariants(input({ estimates: [house] }))).toThrow(/каркасн/);
+    });
+
+    it('explains missing area or priced items when the current version is already labelled', () => {
+        expect(() => calculateHouseVariants(input({ estimates: [estimate({ area: 0 })] }))).toThrow(/площад/);
+        expect(() => calculateHouseVariants(input({ estimates: [estimate({ items: [] })] }))).toThrow(/цен/);
+    });
+
     it('never uses stale labelled versions or ordinary scope supplements and fallback sources', () => {
         const stale = estimate({ id: 'stale', version: 1 });
         const latest = estimate({ id: 'latest', version: 2, labelIds: [] });

@@ -156,18 +156,24 @@ const dateOf = (estimate: Estimate): number => {
     return Number.isFinite(timestamp) ? timestamp : 0;
 };
 
+// Имитация бруса — отделка, брусок — обычный материал каркасного дома.
+const constructionText = (text: string): string => normalize(text).replace(/имитаци[а-я]+ бруса/g, '');
+const timberBuildingType = /(?:^|[^а-я])брус(?:а|у|ом|е|ов[а-я]*)?(?![а-я])/;
+// В позициях брус может использоваться, например, только для обвязки.
+const timberStructure = /(?:дом|коттедж|стен|сруб)[а-я]* из (?:[а-я]+ ){0,2}бруса(?![а-я])|брусов[а-я]* (?:дом|коттедж|стен|сруб)/;
+
 const isFrameHouse = (estimate: Estimate): boolean => {
-    const buildingType = normalize(estimate.buildingType);
-    const descriptor = normalize(`${estimate.buildingType} ${estimate.explanation || ''}`);
+    const buildingType = constructionText(estimate.buildingType);
+    const descriptor = `${buildingType} ${constructionText(estimate.explanation || '')}`;
     const excluded = ['баня', 'террас', 'пристрой', 'пост охраны', 'крыша', 'изолятор', 'обшив'];
     if (excluded.some(word => buildingType.includes(word))) return false;
     if (!descriptor.includes('дом') && !descriptor.includes('коттедж')) return false;
 
-    const sourceText = normalize(`${descriptor} ${(estimate.items || []).map(item => item.name).join(' ')}`);
-    if (['кирпич', 'газобет', 'пеноблок', 'бетонный дом', 'брус', 'бревн'].some(word => sourceText.includes(word))) return false;
-    // Компания работает только с каркасными домами. Поэтому любой объект типа
-    // «дом/коттедж» допустим, пока в самой смете явно не указана другая технология.
-    return true;
+    if (timberBuildingType.test(buildingType)) return false;
+    const items = constructionText((estimate.items || []).map(item => item.name).join(' | '));
+    const sourceText = `${descriptor} | ${items}`;
+    if (['кирпич', 'газобет', 'пеноблок', 'бетонный дом', 'бревн'].some(word => sourceText.includes(word))) return false;
+    return !timberStructure.test(sourceText);
 };
 
 export function selectLatestVersions(estimates: Estimate[]): Estimate[] {
@@ -183,16 +189,30 @@ export function selectLatestVersions(estimates: Estimate[]): Estimate[] {
     return [...latest.values()];
 }
 
+const projectDataIssue = (estimate: Estimate): string | undefined => {
+    if (estimate.isArchived) return 'Смета в архиве.';
+    if (!Number.isFinite(estimate.area) || estimate.area <= 0) return 'Укажите площадь дома больше нуля.';
+    if (!estimate.items?.some(item => Number.isFinite(item.quantity) && item.quantity > 0 && Number.isFinite(item.price) && item.price > 0)) {
+        return 'Добавьте хотя бы одну позицию с количеством и ценой больше нуля.';
+    }
+};
+
 /** The latest version decides eligibility before any source filtering. */
 export function selectHouseHistoryForAi(estimates: Estimate[]): Estimate[] {
-    return selectLatestVersions(estimates).filter(estimate => isTypicalProject(estimate)
-        && !estimate.isArchived && Number.isFinite(estimate.area) && estimate.area > 0
-        && estimate.items?.some(item => Number.isFinite(item.quantity) && item.quantity > 0 && Number.isFinite(item.price) && item.price > 0));
+    return selectLatestVersions(estimates).filter(estimate => isTypicalProject(estimate) && !projectDataIssue(estimate));
 }
 
 export function selectEligibleHouseHistory(estimates: Estimate[], _now?: Date): Estimate[] {
     return selectHouseHistoryForAi(estimates).filter(isFrameHouse);
 }
+
+const missingHouseReferenceMessage = (estimates: Estimate[]): string => {
+    const typical = selectLatestVersions(estimates).filter(isTypicalProject);
+    if (!typical.length) return 'Отметьте последнюю версию сметы дома меткой «Типовые проекты» и сохраните её.';
+    const issues = new Set(typical.map(estimate => projectDataIssue(estimate)
+        ?? 'Проверьте тип постройки и пояснение. Для расчёта нужен каркасный дом или коттедж.'));
+    return 'Среди смет с меткой «Типовые проекты» нет подходящей. ' + [...issues].join(' ');
+};
 
 /**
  * Единый справочник ключевых слов комплектации: массив матчеров «пакет → проверка
@@ -561,13 +581,9 @@ export function calculateHouseEstimate(input: HouseCalculatorInput): HouseCalcul
         throw new Error('Площадь и этажность должны быть больше нуля, площадь остекления и двери — неотрицательными.');
     }
     validateRates(input.rates);
-    const eligible = selectEligibleHouseHistory(input.estimates, input.now);
-    // Fallback-пул тоже должен быть каркасным домом: если все «типовые» сметы —
-    // бани/террасы, расчёт дома от них не выполняется (честная ошибка вместо неверной базы).
-    const broaderTypical = eligible.length ? [] : selectHouseHistoryForAi(input.estimates).filter(isFrameHouse);
-    const history = eligible.length ? eligible : broaderTypical;
+    const history = selectEligibleHouseHistory(input.estimates, input.now);
     const source = chooseHouseReference(history, input.area, input.package);
-    if (!source) throw new Error('Отметьте хотя бы одну пригодную смету меткой «Типовые проекты» для расчёта дома.');
+    if (!source) throw new Error(missingHouseReferenceMessage(input.estimates));
 
     const { items, supplements } = scalePackageScope(source, history, input);
     if (input.package !== 'box') items.push(...glazingItems(input.glazingArea), ...doorItems(input.doors));
@@ -584,9 +600,6 @@ export function calculateHouseEstimate(input: HouseCalculatorInput): HouseCalcul
             const label = HOUSE_ADDITION_OPTIONS.find(option => option.value === addition)?.label || addition;
             warnings.push(`${label}: в типовых проектах не найдены позиции, дополнение не включено в стоимость.`);
         }
-    }
-    if (!eligible.length && broaderTypical.length) {
-        warnings.push('Тип объекта не распознан автоматически: использован ближайший типовой проект.');
     }
     const sourceKinds = new Set(source.items.map(itemKind));
     if ((input.package === 'rough-finish' || input.package === 'turnkey' || input.package === 'turnkey-engineering') && !sourceKinds.has('rough-finish')) {
