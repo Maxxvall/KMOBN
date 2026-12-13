@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { animate, motion } from 'motion/react';
+import { Trend, Structure } from './analytics/OverviewCharts';
+import { OverviewSummary } from './analytics/OverviewSummary';
+import { Metrics, ReportTable, ExportButtons } from './analytics/ReportTable';
+import { I } from './analytics/art';
+import { formatRub } from './analytics/format';
+import { groupByPeriod, type PeriodPreset } from './analytics/period';
+import './analytics/analytics.css';
 import { Estimate, type SectionId } from '../types';
 import { filterToLatestEstimateVersions } from '../services/estimateIntelligence';
 import { type SqmFieldPatch } from '../services/sqmAnalytics';
@@ -71,7 +77,6 @@ interface AnalyticsProps {
     onOpenEstimate?: (id: string) => void;
 }
 
-type PeriodPreset = 'month' | 'quarter' | 'year' | 'all' | 'custom';
 type AnalyticsMode = 'overview' | 'compare' | 'details' | 'actual';
 type DetailFilterPreset = 'all' | 'growth' | 'decrease' | 'added' | 'removed' | 'price' | 'quantity' | 'significant' | 'same';
 
@@ -93,15 +98,8 @@ const CHART_LEGEND_STYLE = { color: '#CBD5E1' };
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-const formatRub = (value: number) => `${Math.round(value).toLocaleString('ru-RU')} ₽`;
 const formatSignedRub = (value: number) => `${value > 0 ? '+' : ''}${formatRub(value)}`;
 const formatSignedPercent = (value: number) => `${value > 0 ? '+' : ''}${value}%`;
-
-const shiftMonths = (d: Date, months: number) => {
-    const copy = new Date(d);
-    copy.setMonth(copy.getMonth() + months);
-    return copy;
-};
 
 const exportToCsv = (rows: Record<string, any>[], filename: string) => {
     const headers = rows.length ? Object.keys(rows[0]) : [];
@@ -147,132 +145,6 @@ const Sparkline: React.FC<{ values: number[]; className?: string }> = ({ values,
     );
 };
 
-const Icon: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-    <span className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-white/10 border border-white/10">{children}</span>
-);
-
-// «Прокатывающиеся» цифры: числовой токен в строке значения твинится от предыдущего
-// к новому (animate из motion), нечисловые значения («—») показываются как есть.
-const ROLLING_NUMERIC_TOKEN = /-?\d[\d\s\u00A0]*/;
-
-const RollingValue: React.FC<{ value: string }> = ({ value }) => {
-    const [display, setDisplay] = React.useState(value);
-    const fromRef = React.useRef<number | null>(null);
-    const controlsRef = React.useRef<{ stop: () => void } | null>(null);
-
-    React.useEffect(() => {
-        const match = ROLLING_NUMERIC_TOKEN.exec(value);
-        if (!match) {
-            fromRef.current = null;
-            setDisplay(value);
-            return undefined;
-        }
-        const to = Number(match[0].replace(/[\s\u00A0]/g, ''));
-        if (!Number.isFinite(to)) {
-            fromRef.current = null;
-            setDisplay(value);
-            return undefined;
-        }
-        const from = fromRef.current ?? 0;
-        fromRef.current = to;
-        controlsRef.current?.stop();
-        const controls = animate(from, to, {
-            duration: 0.6,
-            ease: 'easeOut',
-            onUpdate: (latest) => {
-                const token = Math.round(latest).toLocaleString('ru-RU');
-                setDisplay(value.replace(match[0].replace(/[\s\u00A0]+$/, ''), token));
-            },
-        });
-        controlsRef.current = controls;
-        return () => controls.stop();
-    }, [value]);
-
-    return <>{display}</>;
-};
-
-// Самонарисовавшаяся кривая карточки: polyline по сериям метрики, pathLength-анимация
-// перезапускается при смене данных (key по содержимому серии).
-const KpiCurve: React.FC<{ values: number[] }> = ({ values }) => {
-    const w = 160;
-    const h = 44;
-    const safe = values.filter(v => Number.isFinite(v));
-    if (safe.length < 2) return null;
-    const min = Math.min(...safe);
-    const max = Math.max(...safe);
-    const range = max - min || 1;
-    const stepX = (w - 2) / (safe.length - 1);
-    const d = safe
-        .map((v, i) => `${i === 0 ? 'M' : 'L'}${(1 + i * stepX).toFixed(1)},${(h - 2 - ((v - min) / range) * (h - 4)).toFixed(1)}`)
-        .join(' ');
-
-    return (
-        <svg
-            viewBox={`0 0 ${w} ${h}`}
-            preserveAspectRatio="none"
-            aria-hidden="true"
-            className="pointer-events-none absolute bottom-1 left-3 right-3 h-10 text-white/35"
-        >
-            <motion.path
-                key={safe.join('|')}
-                d={d}
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                vectorEffect="non-scaling-stroke"
-                initial={{ pathLength: 0, opacity: 0 }}
-                animate={{ pathLength: 1, opacity: 1 }}
-                transition={{ duration: 0.9, ease: 'easeOut' }}
-            />
-        </svg>
-    );
-};
-
-const KpiCard: React.FC<{
-    title: string;
-    value: string;
-    subtitle?: string;
-    accentClassName: string;
-    icon: React.ReactNode;
-    badge?: { label: string; tone: 'up' | 'down' | 'flat' };
-    series?: number[];
-}> = ({ title, value, subtitle, accentClassName, icon, badge, series }) => {
-    const badgeClass =
-        badge?.tone === 'up'
-            ? 'bg-green-500/15 text-green-200 border-green-500/20'
-            : badge?.tone === 'down'
-                ? 'bg-red-500/15 text-red-200 border-red-500/20'
-                : 'bg-gray-500/15 text-text-primary border-border';
-
-    return (
-        <div
-            className={
-                'relative overflow-hidden rounded-xl border border-border shadow bg-surface p-4 ' +
-                'transition duration-300 hover:-translate-y-0.5 hover:shadow-xl'
-            }
-        >
-            <div className={
-                'absolute inset-0 opacity-60 pointer-events-none ' +
-                accentClassName
-            } />
-            {series && series.length > 1 && <KpiCurve values={series} />}
-            <div className="relative flex items-start gap-3">
-                <Icon>{icon}</Icon>
-                <div className="flex-1 min-w-0">
-                    <div className="text-sm text-text-secondary">{title}</div>
-                    <div className="text-2xl font-bold text-text-primary mt-0.5 truncate"><RollingValue value={value} /></div>
-                    {subtitle && <div className="text-xs text-text-secondary mt-1">{subtitle}</div>}
-                </div>
-                {badge && (
-                    <div className={`text-xs px-2 py-1 rounded-lg border ${badgeClass}`}>{badge.label}</div>
-                )}
-            </div>
-        </div>
-    );
-};
-
 const SkeletonBlock: React.FC<{ className?: string }> = ({ className }) => (
     <div className={`animate-pulse bg-surface border border-border rounded-xl ${className ?? ''}`} />
 );
@@ -289,6 +161,7 @@ const EmptyState: React.FC<{ title: string; description: string }> = ({ title, d
 );
 
 type EstimateOption = {
+    area: number;
     id: string;
     estimateNumber: string;
     client: string;
@@ -326,30 +199,16 @@ const EstimateDropdown: React.FC<{
     }, [options, query]);
 
     return (
-        <div ref={rootRef} className="relative min-w-[240px]">
-            <div className="text-xs text-text-secondary mb-1">{label}</div>
-            <button
-                type="button"
-                onClick={() => setOpen(v => !v)}
-                className="w-full flex items-center justify-between gap-3 bg-background border border-border rounded-lg px-3 py-2 text-left hover:border-primary transition"
-            >
-                <div className="min-w-0">
-                    {selected ? (
-                        <>
-                            <div className="text-sm font-semibold text-text-primary truncate">{selected.estimateNumber}</div>
-                            <div className="text-xs text-text-secondary truncate">
-                                {parseCalendarDate(selected.date).toLocaleDateString('ru-RU')} • {formatRub(selected.total)} • {selected.client}
-                            </div>
-                        </>
-                    ) : (
-                        <div className="text-sm text-text-secondary">Выберите смету</div>
-                    )}
-                </div>
-                <div className="text-text-secondary">▾</div>
+        <div ref={rootRef} className="relative estimate-select" onKeyDown={event => { if (event.key === 'Escape') setOpen(false); }}>
+            <div className="muted">{label}</div>
+            <button type="button" className="box" aria-label={label} aria-expanded={open} onClick={() => setOpen(v => !v)}>
+                <span className="truncate">
+                    {selected ? [selected.estimateNumber, selected.client, selected.area > 0 && `${selected.area} м²`, formatDateRu(selected.date)].filter(Boolean).join(' · ') : 'Выберите смету'}
+                </span>
+                <I n="down" s={14}/>
             </button>
-
             {open && (
-                <div className="absolute z-30 mt-2 w-full bg-surface border border-border rounded-xl shadow-2xl overflow-hidden">
+                <div className="estimate-menu absolute z-30 mt-2 w-full bg-surface border border-border rounded-xl shadow-2xl overflow-hidden">
                     <div className="p-2 border-b border-border bg-background/40">
                         <input
                             value={query}
@@ -416,7 +275,10 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
     const [selectedEstimate1, setSelectedEstimate1] = useState<string>('');
     const [selectedEstimate2, setSelectedEstimate2] = useState<string>('');
     const [selectedCategory, setSelectedCategory] = useState<string>('');
-    const [activeMode, setActiveMode] = useState<AnalyticsMode>('compare');
+    const [activeMode, setActiveMode] = useState<AnalyticsMode>('overview');
+    const [listOpen, setListOpen] = useState(false);
+    const [showAllActual, setShowAllActual] = useState(true);
+    const [amountThreshold, setAmountThreshold] = useState('');
     const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('quarter');
     // «Произвольный период»: те же ISO-строки, что и в DateRangePicker ('' — не задано).
     const [customPeriodFrom, setCustomPeriodFrom] = useState('');
@@ -511,44 +373,14 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         return activeEstimates
             .slice()
             .sort((a, b) => parseCalendarDate(b.date).getTime() - parseCalendarDate(a.date).getTime())
-            .map(e => ({ id: e.id, estimateNumber: e.estimateNumber, client: e.client, date: e.date, total: e.total }));
+            .map(e => ({ id: e.id, estimateNumber: e.estimateNumber, client: e.client, date: e.date, total: e.total, area: e.area }));
     }, [activeEstimates]);
 
     const now = useMemo(() => new Date(), []);
-
-    const periodRange = useMemo(() => {
-        if (!activeEstimates.length) return { start: null as Date | null, end: null as Date | null };
-        const end = new Date(now);
-        if (periodPreset === 'all' || periodPreset === 'custom') {
-            const dates = activeEstimates
-                .map(e => parseCalendarDate(e.date))
-                .filter(d => !Number.isNaN(d.getTime()))
-                .sort((a, b) => a.getTime() - b.getTime());
-            const min = dates[0] ?? end;
-            if (periodPreset === 'all') return { start: min, end };
-            const parsedFrom = customPeriodFrom ? parseCalendarDate(customPeriodFrom) : null;
-            const parsedTo = customPeriodTo ? new Date(`${customPeriodTo}T23:59:59.999`) : null;
-            const start = parsedFrom && !Number.isNaN(parsedFrom.getTime()) ? parsedFrom : min;
-            const unboundedEnd = new Date(Math.max(end.getTime(), dates.at(-1)?.getTime() ?? 0));
-            return { start, end: parsedTo && !Number.isNaN(parsedTo.getTime()) ? parsedTo : unboundedEnd };
-        }
-        const monthsBack = periodPreset === 'month' ? 1 : periodPreset === 'quarter' ? 3 : 12;
-        return { start: shiftMonths(end, -monthsBack), end };
-    }, [activeEstimates, customPeriodFrom, customPeriodTo, now, periodPreset]);
-
-    const estimatesInPeriod = useMemo(() => {
-        const start = periodRange.start;
-        const end = periodRange.end;
-        if (!start || !end) return activeEstimates;
-        const startMs = start.getTime();
-        const endMs = end.getTime();
-        return activeEstimates.filter(e => {
-            const d = parseCalendarDate(e.date);
-            const ms = d.getTime();
-            if (Number.isNaN(ms)) return false;
-            return ms >= startMs && ms <= endMs;
-        });
-    }, [activeEstimates, periodRange.end, periodRange.start]);
+    const { start, end, current: estimatesInPeriod, previous: previousEstimates } = useMemo(
+        () => groupByPeriod(activeEstimates, periodPreset, customPeriodFrom, customPeriodTo, now),
+        [activeEstimates, periodPreset, customPeriodFrom, customPeriodTo, now],
+    );
 
     // Расчет стоимости по категориям (в выбранном периоде)
     const categoryCosts = useMemo(() => {
@@ -564,21 +396,10 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
             .sort((a, b) => b.value - a.value);
     }, [estimatesInPeriod]);
 
-    const mostExpensiveCategory = useMemo(() => {
-        return categoryCosts[0]?.name ?? '—';
-    }, [categoryCosts]);
-
-    const totalEstimates = estimatesInPeriod.length;
     const totalEstimateValue = useMemo(() => {
         return estimatesInPeriod.reduce((s, e) => s + (e.total || 0), 0);
     }, [estimatesInPeriod]);
 
-    const averageEstimate = useMemo(() => {
-        if (!totalEstimates) return 0;
-        return totalEstimateValue / totalEstimates;
-    }, [totalEstimateValue, totalEstimates]);
-
-    // Маржинальность: работы / (работы + материалы) × 100
     const marginData = useMemo(() => {
         return estimatesInPeriod.map(e => {
             let worksTotal = 0;
@@ -620,47 +441,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         return Math.round(costPerSqmData.reduce((s, d) => s + d.costPerSqm, 0) / costPerSqmData.length);
     }, [costPerSqmData]);
 
-    const periodDynamics = useMemo(() => {
-        if (periodPreset === 'all') {
-            return { pct: 0, tone: 'flat' as const, label: 'за весь период' };
-        }
-        const monthsBack = periodPreset === 'month' ? 1 : periodPreset === 'quarter' ? 3 : 12;
-        const end = periodRange.end ?? new Date(now);
-        const start = periodRange.start ?? shiftMonths(end, -monthsBack);
-        // custom сравнивается с окном той же длины непосредственно перед периодом.
-        const prevEnd = periodPreset === 'custom' ? new Date(start.getTime()) : new Date(start);
-        const prevStart = periodPreset === 'custom'
-            ? new Date(start.getTime() - Math.max(0, end.getTime() - start.getTime()))
-            : shiftMonths(prevEnd, -monthsBack);
-        const label = periodPreset === 'custom' ? 'за предыдущий период' : `к предыдущим ${monthsBack} мес.`;
-
-        const sumInRange = (from: Date, to: Date) => {
-            const a = from.getTime();
-            const b = to.getTime();
-            let sum = 0;
-            activeEstimates.forEach(e => {
-                const d = parseCalendarDate(e.date);
-                const ms = d.getTime();
-                if (Number.isNaN(ms)) return;
-                if (ms < a || ms > b) return;
-                if (selectedCategory) {
-                    sum += e.items.filter(it => it.category === selectedCategory).reduce((s, it) => s + (it.total || 0), 0);
-                } else {
-                    sum += e.total || 0;
-                }
-            });
-            return sum;
-        };
-
-        const cur = sumInRange(start, end);
-        const prev = sumInRange(prevStart, prevEnd);
-        if (prev === 0) {
-            return { pct: cur === 0 ? 0 : 100, tone: cur === 0 ? ('flat' as const) : ('up' as const), label, noBaseline: true };
-        }
-        const pct = Math.round(((cur - prev) / prev) * 100);
-        const tone = pct > 0 ? ('up' as const) : pct < 0 ? ('down' as const) : ('flat' as const);
-        return { pct, tone, label };
-    }, [activeEstimates, now, periodPreset, periodRange.end, periodRange.start, selectedCategory]);
+    const previousTotal = useMemo(() => previousEstimates.reduce((sum, estimate) => sum + estimate.total, 0), [previousEstimates]);
 
     // Сравнение выбранных смет (с учетом фильтра категории)
     const estimateComparison = useMemo(() => {
@@ -775,7 +556,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
             summary,
             rows,
             categories,
-            topRows: rows.filter(row => row.isActualOnly || Math.abs(row.diff) > 0.009).slice(0, 20),
+
         };
     }, [activeEstimates, selectedCategory, selectedEstimate1]);
 
@@ -822,14 +603,6 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         }
         return periodPreset === 'month' ? 'последний месяц' : periodPreset === 'quarter' ? 'последний квартал' : 'последний год';
     }, [customPeriodFrom, customPeriodTo, periodPreset]);
-
-    const overviewCategoryBars = useMemo(() => {
-        const total = categoryCosts.reduce((s, c) => s + c.value, 0) || 1;
-        return categoryCosts.slice(0, 6).map(c => ({
-            ...c,
-            share: Math.round((c.value / total) * 100),
-        }));
-    }, [categoryCosts]);
 
     const stackedCategoryMeta = useMemo(() => {
         const limit = 6;
@@ -1048,6 +821,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         const baseRows = detailedComparison.itemsComparison.filter(it => !selectedCategory || (it.category || 'ОБЩАЯ') === selectedCategory);
         const q = itemQuery.trim().toLowerCase();
         const visibleRows = baseRows.filter(it => {
+            if (Math.abs(it.diff || 0) < Number(amountThreshold)) return false;
             if (!matchesDetailPreset(it, detailPreset)) return false;
             if (q && !`${it.name} ${it.unit || ''} ${it.category || ''}`.toLowerCase().includes(q)) return false;
             return true;
@@ -1061,6 +835,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         const priceChanged = visibleRows.filter(it => typeof it.price1 === 'number' && typeof it.price2 === 'number' && it.price1 !== it.price2).length;
         const qtyChanged = visibleRows.filter(it => typeof it.qty1 === 'number' && typeof it.qty2 === 'number' && it.qty1 !== it.qty2).length;
         return {
+            visibleRows, sum1, sum2,
             total: baseRows.length,
             visible: visibleRows.length,
             diff,
@@ -1070,7 +845,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
             priceChanged,
             qtyChanged,
         };
-    }, [detailPreset, detailedComparison, itemQuery, matchesDetailPreset, selectedCategory]);
+    }, [amountThreshold, detailPreset, detailedComparison, itemQuery, matchesDetailPreset, selectedCategory]);
 
     const allCategoryKeys = useMemo(() => {
         if (!detailedComparison) return [] as string[];
@@ -1128,30 +903,13 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         );
     }
 
-    const dynamicsLabel =
-        periodDynamics.tone === 'up'
-            ? `+${periodDynamics.pct}%`
-            : periodDynamics.tone === 'down'
-                ? `${periodDynamics.pct}%`
-                : '0%';
-
-    const trendTone = periodDynamics.tone;
-
-    const periodButtons: Array<{ key: PeriodPreset; label: string }> = [
-        { key: 'month', label: 'Месяц' },
-        { key: 'quarter', label: 'Квартал' },
-        { key: 'year', label: 'Год' },
-        { key: 'all', label: 'Всё' },
-        { key: 'custom', label: 'Произвольный период' },
-    ];
-
-    const modeButtons: Array<{ key: AnalyticsMode; label: string; description: string }> = [
-        { key: 'overview', label: 'Обзор', description: 'KPI и тренды' },
-        { key: 'compare', label: 'Сравнение', description: 'две сметы' },
-        { key: 'details', label: 'Детализация', description: 'таблицы и экспорт' },
-    ];
-
-    modeButtons.splice(2, 0, { key: 'actual', label: 'План-факт', description: 'одна смета' });
+    const periodButtons = [
+        ['month', 'Месяц'], ['quarter', 'Квартал'], ['year', 'Год'], ['all', 'Всё'],
+    ] as const;
+    const modeButtons = [
+        ['overview', 'Обзор', 'overview'], ['compare', 'Сравнение', 'compare'],
+        ['actual', 'План-факт', 'plan'], ['details', 'Детализация', 'table'],
+    ] as const;
 
     const itemsRowSort = (rows: any[]) => {
         const dir = itemSort.dir === 'asc' ? 1 : -1;
@@ -1170,7 +928,8 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
             : 1;
 
     const onExportCategories = (type: 'csv' | 'xlsx') => {
-        const rows = categoriesTable.map(r => ({
+        const categories = activeMode === 'compare' ? comparisonAnalytics?.categoryScheme ?? [] : categoriesTable;
+        const rows = categories.map(r => ({
             Категория: r.category,
             'Смета 1': r.v1,
             'Смета 2': r.v2,
@@ -1183,302 +942,234 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         else exportToXlsx(rows, 'Categories', `${base}.xlsx`);
     };
 
+    const openDetails = (category = '') => {
+        setSelectedCategory(category);
+        setItemQuery('');
+        setAmountThreshold('');
+        setDetailPreset('all');
+        setActiveMode('details');
+    };
+    const filterCategory = (categories: string[]) => (
+        <select aria-label="Раздел" value={selectedCategory} onChange={event => setSelectedCategory(event.target.value)}>
+            <option value="">Все разделы</option>
+            {Array.from(new Set([...categories, selectedCategory])).filter(Boolean).map(id =>
+                <option key={id} value={id}>{sectionLabel(id)}</option>
+            )}
+        </select>
+    );
+    const { est1, est2 } = detailedComparison;
+    const names = [est1, est2].map(e => e?.client && est1?.client !== est2?.client ? e.client : e?.estimateNumber ?? '');
+    const factRows = actualComparison?.rows.filter(row => showAllActual || row.isActualOnly || Math.abs(row.diff) > 0.009) ?? [];
+    const summary = actualComparison?.summary;
+    const exportActual = (type: 'csv' | 'xlsx') => {
+        if (!actualComparison) return;
+        const rows = orderActualComparisonsForExport(actualComparison.estimate, factRows).map(row => ({
+            Позиция: row.name, Категория: row.category, 'План кол-во': row.planQuantity,
+            'План ед.': row.planUnit, 'Факт ед.': row.actualUnit, 'План цена': row.planPrice, 'План сумма': row.planTotal,
+            'Факт кол-во': row.actualQuantity ?? '', 'Факт цена': row.actualPrice ?? '',
+            'Факт сумма': row.actualTotal ?? '', Прогноз: row.forecastTotal,
+            Отклонение: row.diff, '%': row.diffPct, Новая: row.isActualOnly ? 'да' : '',
+        }));
+        const base = `plan-fact-${actualComparison.estimate.estimateNumber}-${dateKey(new Date())}`;
+        if (type === 'csv') exportToCsv(rows, `${base}.csv`);
+        else exportToXlsx(rows, 'PlanFact', `${base}.xlsx`);
+    };
+    const exportDetails = (type: 'csv' | 'xlsx') => {
+        if (!detailSummary) return;
+        const rows = detailSummary.visibleRows.map(it => ({
+            Категория: it.category, Позиция: it.name, Ед: it.unit || '',
+            'Кол-во 1': it.qty1 ?? '', 'Цена 1': it.price1 ?? '', 'Итог 1': it.total1,
+            'Кол-во 2': it.qty2 ?? '', 'Цена 2': it.price2 ?? '', 'Итог 2': it.total2,
+            Разница: it.diff, 'Изм. %': it.diffPct,
+        }));
+        const base = `items-compare-${dateKey(new Date())}`;
+        if (type === 'csv') exportToCsv(rows, `${base}.csv`);
+        else exportToXlsx(rows, 'Items', `${base}.xlsx`);
+    };
+    const resetFilters = () => {
+        setSelectedEstimate1('');
+        setSelectedEstimate2('');
+        setSelectedCategory('');
+        setCustomPeriodFrom('');
+        setCustomPeriodTo('');
+        setPeriodPreset('quarter');
+        setDetailPreset('all');
+        setSignificantThreshold(10);
+        setCategoryTableQuery('');
+        setItemQuery('');
+        setAmountThreshold('');
+        setOpenCategories({});
+        setShowAllActual(true);
+    };
+    const selectPeriod = (key: PeriodPreset) => {
+        setPeriodPreset(key);
+        setSelectedCategory('');
+        setListOpen(false);
+    };
+
     return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3">
-                <div>
-                    <h1 className="text-2xl sm:text-3xl font-bold text-text-primary">Аналитика смет</h1>
-
-                </div>
-            </div>
-
-            <div className="border-b border-border overflow-x-auto">
-                <div className="flex gap-6 min-w-max">
-                    {modeButtons.map(mode => (
-                        <button
-                            key={mode.key}
-                            type="button"
-                            onClick={() => setActiveMode(mode.key)}
-                            className={`px-1 py-3 text-left transition border-b-2 ${activeMode === mode.key ? 'border-primary' : 'border-transparent hover:border-border'}`}
-                            aria-pressed={activeMode === mode.key}
-                        >
-                            <div className="text-sm font-semibold text-text-primary">{mode.label}</div>
-
-                        </button>
-                    ))}
-                </div>
-            </div>
-
-            {/* Панель фильтров */}
-            <div className="flex flex-col lg:flex-row lg:items-end gap-4 lg:gap-6 flex-wrap">
-                <div className="flex flex-col lg:flex-row lg:items-end gap-4 lg:gap-6 flex-wrap w-full">
-                    <div className="flex items-center gap-2 flex-wrap">
-                        <div className="text-xs text-text-secondary w-full">Период</div>
-                        <div className="inline-flex flex-wrap rounded-lg border border-border bg-background overflow-hidden">
-                            {periodButtons.map(b => (
-                                <button
-                                    key={b.key}
-                                    onClick={() => setPeriodPreset(b.key)}
-                                    className={`px-3 py-2 text-sm transition ${periodPreset === b.key ? 'bg-primary text-white' : 'text-text-primary hover:bg-background/70'}`}
-                                >
-                                    {b.label}
-                                </button>
+        <div className="analytics-page">
+            <div className="km-analytics">
+                <div className="row intro">
+                    <h1>Аналитика смет</h1>
+                    {activeMode === 'overview' && <div className="dates">
+                        <div className="ranges">
+                            {periodButtons.map(([key, label]) => (
+                                <button key={key} aria-pressed={periodPreset === key} onClick={() => selectPeriod(key)}>{label}</button>
                             ))}
                         </div>
-                        {periodPreset === 'custom' && (
-                            <DateRangePicker
-                                from={customPeriodFrom}
-                                to={customPeriodTo}
-                                onFromChange={setCustomPeriodFrom}
-                                onToChange={setCustomPeriodTo}
-                                fromLabel="Произвольный период с"
-                                toLabel="Произвольный период по"
-                            />
-                        )}
-                        {selectedCategory && (
-                            <button
-                                onClick={() => {
-                                    setSelectedCategory('');
-                                }}
-                                className="ml-2 inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-background hover:bg-background/70 transition text-sm"
-                                title="Сбросить фильтр категории"
-                            >
-                                <span className="w-2 h-2 rounded-full bg-primary" />
-                                <span className="text-text-primary truncate max-w-[220px]">{selectedCategory}</span>
-                                <span className="text-text-secondary">×</span>
-                            </button>
-                        )}
-                    </div>
-
-                    <div className={`flex flex-col sm:flex-row gap-4 flex-wrap ${activeMode === 'overview' ? 'hidden' : ''}`}>
-                        <EstimateDropdown label="Смета 1" options={options} valueId={selectedEstimate1} onChange={setSelectedEstimate1} />
-                        <EstimateDropdown label="Смета 2" options={options} valueId={selectedEstimate2} onChange={setSelectedEstimate2} />
-                    </div>
-
-                    <div className="flex-1" />
-
-                    <button
-                        onClick={() => {
-                            setSelectedEstimate1('');
-                            setSelectedEstimate2('');
-                            setSelectedCategory('');
-                            setPeriodPreset('quarter');
-                            setCustomPeriodFrom('');
-                            setCustomPeriodTo('');
-                            setDetailPreset('all');
-                            setSignificantThreshold(10);
-                            setCategoryTableQuery('');
-                            setItemQuery('');
-                            setOpenCategories({});
-                        }}
-                        className="px-4 py-2 rounded-lg border border-border bg-background hover:bg-background/70 transition text-sm"
-                    >
-                        Сбросить фильтры
-                    </button>
+                        {periodPreset === 'custom' && <small className="activeDate">{kpiSubtitlePeriod}</small>}
+                        <DateRangePicker
+                            className="km-date"
+                            from={periodPreset === 'custom' ? customPeriodFrom : dateKey(start)}
+                            to={periodPreset === 'custom' ? customPeriodTo : dateKey(end)}
+                            onFromChange={value => { setCustomPeriodFrom(value); selectPeriod('custom'); }}
+                            onToChange={value => setCustomPeriodTo(value)}
+                            fromLabel="Произвольный период с"
+                            toLabel="Произвольный период по"
+                        />
+                    </div>}
                 </div>
-            </div>
-
-            {activeMode === 'overview' && (
-                <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,39fr)_minmax(0,61fr)] gap-4">
-                    <section className="rounded-xl border border-border bg-surface p-5 sm:p-6">
-                        <h2 className="text-sm font-medium text-text-secondary">Оборот по сметам</h2>
-                        <div className="mt-2 text-3xl sm:text-4xl font-bold tabular-nums text-text-primary">{formatRub(totalEstimateValue)}</div>
-                        <div className="mt-2 text-xs text-text-secondary">{periodPreset !== 'all' && !selectedCategory && (('noBaseline' in periodDynamics && periodDynamics.noBaseline) ? 'Нет данных для сравнения' : <><span className={trendTone === 'up' ? 'text-emerald-400' : 'text-text-primary'}>{dynamicsLabel}</span> {periodDynamics.label}</>)}</div>
-                        <dl className="mt-5 border-t border-border pt-2 space-y-3 text-sm">
-                            {[
-                                ['Смет за период', String(totalEstimates)],
-                                ['Средняя смета', formatRub(averageEstimate)],
-                                ['Средняя цена за м²', costPerSqmData.length ? formatRub(averageCostPerSqm) : '—'],
-                                ['Средняя доля работ', marginData.length ? `${averageMargin}%` : '—'],
-                            ].map(([label, value]) => <div key={label} className="flex items-center justify-between gap-3"><dt className="text-text-secondary">{label}</dt><dd className="font-semibold tabular-nums text-text-primary">{value}</dd></div>)}
-                        </dl>
-                    </section>
-                    <section className="rounded-xl border border-border bg-surface p-5 sm:p-6 min-w-0">
-                        <h2 className="font-semibold text-lg text-text-primary">Динамика смет</h2>
-                        <p className="text-xs text-text-secondary mt-1 mb-4">{selectedCategory ? sectionLabel(selectedCategory) : 'Все категории'} · {kpiSubtitlePeriod}</p>
-                        {expenseTrends.length ? <ResponsiveContainer width="100%" height={210}>
-                            <LineChart data={expenseTrends}>
-                                <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="rgba(148,163,184,0.18)" />
-                                <XAxis dataKey="day" tickFormatter={(v) => formatDateRu(String(v))} tick={CHART_TICK_STYLE} axisLine={false} tickLine={false} />
-                                <YAxis width={60} tickFormatter={(v) => `${Math.round(Number(v) / 1000)} тыс.`} tick={CHART_TICK_STYLE} axisLine={false} tickLine={false} />
-                                <Tooltip labelFormatter={(v) => formatDateRu(String(v))} formatter={(value: any) => [formatRub(Number(value || 0)), 'Сумма']} contentStyle={CHART_TOOLTIP_STYLE} labelStyle={CHART_TOOLTIP_LABEL_STYLE} itemStyle={CHART_TOOLTIP_ITEM_STYLE} />
-                                <Line type="linear" dataKey="total" stroke="#ff5255" strokeWidth={2} dot={expenseTrends.length < 5} isAnimationActive={false} />
-                            </LineChart>
-                        </ResponsiveContainer> : <p className="py-16 text-sm text-text-secondary">За выбранный период смет нет.</p>}
-                    </section>
-                    <section className="rounded-xl border border-border bg-surface p-5 sm:p-6">
-                        <h2 className="font-semibold text-lg text-text-primary">Структура затрат</h2>
-                        <div className="mt-4 space-y-3">
-                            {overviewCategoryBars.map(category => <button key={category.name} type="button" onClick={() => setSelectedCategory(prev => prev === category.name ? '' : category.name)} aria-pressed={selectedCategory === category.name} className="w-full text-left flex items-center justify-between gap-3 text-sm hover:text-white">
-                                <span className="text-text-secondary truncate"><span className="inline-block w-2 h-2 rounded-full bg-primary mr-2" />{sectionLabel(category.name)}</span><span className="font-semibold tabular-nums whitespace-nowrap">{formatRub(category.value)}</span>
-                            </button>)}
-                            {!overviewCategoryBars.length && <p className="text-sm text-text-secondary">За выбранный период нет категорий для анализа.</p>}
-                        </div>
-                    </section>
-                    <SqmByPackageSection estimates={estimatesInPeriod} onUpdateSqmFields={onUpdateSqmFields} onOpenEstimate={onOpenEstimate} periodLabel={kpiSubtitlePeriod} />
-                </div>
-            )}
-
-            {activeMode === 'actual' && (
-                <div className="space-y-6">
-                    {actualComparison ? (
-                        <>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                                <KpiCard title="План" value={formatRub(actualComparison.summary.planTotal)} subtitle={actualComparison.estimate.estimateNumber} accentClassName="bg-gradient-to-br from-slate-400/10 to-transparent" icon={<span className="text-sm font-bold">П</span>} />
-                                <KpiCard title="Факт заполнен" value={formatRub(actualComparison.summary.actualFilledTotal)} subtitle={`${actualComparison.summary.filledItems}/${actualComparison.summary.totalItems} позиций`} accentClassName="bg-gradient-to-br from-cyan-500/15 to-transparent" icon={<span className="text-sm font-bold">Ф</span>} />
-                                <KpiCard title="Прогноз" value={formatRub(actualComparison.summary.forecastTotal)} subtitle="факт + план без факта" accentClassName="bg-gradient-to-br from-indigo-500/12 to-transparent" icon={<span className="text-sm font-bold">Σ</span>} />
-                                <KpiCard
-                                    title="Отклонение"
-                                    value={formatSignedRub(actualComparison.summary.diff)}
-                                    subtitle={`${actualComparison.summary.diffPct > 0 ? '+' : ''}${actualComparison.summary.diffPct}% к плану`}
-                                    badge={{ label: actualComparison.summary.diff > 0 ? 'перерасход' : actualComparison.summary.diff < 0 ? 'экономия' : 'ровно', tone: actualComparison.summary.diff > 0 ? 'up' : actualComparison.summary.diff < 0 ? 'down' : 'flat' }}
-                                    accentClassName="bg-gradient-to-br from-amber-500/12 to-transparent"
-                                    icon={<span className="text-sm font-bold">Δ</span>}
-                                />
-                            </div>
-
-                            <div className="grid grid-cols-1 xl:grid-cols-[360px_1fr] gap-4">
-                                <div className="bg-surface border border-border rounded-xl p-4 shadow">
-                                    <div className="text-sm font-semibold text-text-primary mb-3">Категории</div>
-                                    <div className="space-y-2">
-                                        {actualComparison.categories.map(category => (
-                                            <button
-                                                key={category.category}
-                                                type="button"
-                                                onClick={() => setSelectedCategory(selectedCategory === category.category ? '' : category.category)}
-                                                className={`w-full rounded-lg border px-3 py-2 text-left transition ${selectedCategory === category.category ? 'border-primary bg-primary/10' : 'border-border bg-background/40 hover:border-primary/50'}`}
-                                            >
-                                                <div className="flex items-center justify-between gap-3">
-                                                    <span className="truncate text-sm font-semibold text-text-primary">{sectionLabel(category.category)}</span>
-                                                    <span className={`text-sm font-semibold ${category.diff > 0 ? 'text-red-300' : category.diff < 0 ? 'text-emerald-300' : 'text-text-secondary'}`}>{formatSignedRub(category.diff)}</span>
-                                                </div>
-                                                <div className="mt-1 text-xs text-text-secondary">План {formatRub(category.plan)} · Прогноз {formatRub(category.forecast)} · {category.diffPct > 0 ? '+' : ''}{category.diffPct}%</div>
-                                            </button>
-                                        ))}
-                                        {actualComparison.categories.length === 0 && (
-                                            <div className="text-sm text-text-secondary">Нет данных план-факт.</div>
-                                        )}
-                                    </div>
-                                </div>
-
-                                <div className="bg-surface border border-border rounded-xl p-4 shadow">
-                                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                                        <div>
-                                            <div className="text-sm font-semibold text-text-primary">Позиции с отклонениями</div>
-                                            <div className="text-xs text-text-secondary">{actualComparison.estimate.client} · {actualComparison.estimate.estimateNumber}</div>
-                                        </div>
-                                        <div className="flex gap-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    const rows = orderActualComparisonsForExport(actualComparison.estimate, actualComparison.rows).map(row => ({
-                                                        Позиция: row.name,
-                                                        Категория: row.category,
-                                                        'План кол-во': row.planQuantity,
-                                                        'План цена': row.planPrice,
-                                                        'План сумма': row.planTotal,
-                                                        'Факт кол-во': row.actualQuantity ?? '',
-                                                        'Факт цена': row.actualPrice ?? '',
-                                                        'Факт сумма': row.actualTotal ?? '',
-                                                        Прогноз: row.forecastTotal,
-                                                        Отклонение: row.diff,
-                                                        '%': row.diffPct,
-                                                        Новая: row.isActualOnly ? 'да' : '',
-                                                    }));
-                                                    exportToXlsx(rows, 'PlanFact', `plan-fact-${actualComparison.estimate.estimateNumber}-${dateKey(new Date())}.xlsx`);
-                                                }}
-                                                className="rounded-lg border border-border bg-background px-3 py-2 text-sm transition hover:bg-background/70"
-                                            >
-                                                Excel
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    <div className="mt-4 overflow-x-auto rounded-xl border border-border">
-                                        <div className="min-w-[960px]">
-                                            <div className="grid grid-cols-[minmax(220px,1fr)_90px_100px_110px_90px_100px_110px_110px_80px] gap-2 bg-background/40 px-3 py-2 text-xs uppercase text-text-secondary">
-                                                <div>Позиция</div>
-                                                <div className="text-right">План кол.</div>
-                                                <div className="text-right">План цена</div>
-                                                <div className="text-right">План</div>
-                                                <div className="text-right">Факт кол.</div>
-                                                <div className="text-right">Факт цена</div>
-                                                <div className="text-right">Факт/прогноз</div>
-                                                <div className="text-right">Δ</div>
-                                                <div className="text-right">%Δ</div>
-                                            </div>
-                                            {(actualComparison.topRows.length ? actualComparison.topRows : actualComparison.rows.slice(0, 20)).map((row, index) => (
-                                                <div key={row.id} className={`grid grid-cols-[minmax(220px,1fr)_90px_100px_110px_90px_100px_110px_110px_80px] gap-2 border-t border-border px-3 py-2 text-sm ${index % 2 === 0 ? 'bg-background/20' : ''}`}>
-                                                    <div className="min-w-0">
-                                                        <div className="truncate text-text-primary" title={row.name}>{row.name}</div>
-                                                        <div className="text-xs text-text-secondary">{sectionLabel(row.category)}{row.isActualOnly ? ' · новая по факту' : ''}</div>
-                                                    </div>
-                                                    <div className="text-right tabular-nums text-text-primary">{row.planQuantity}</div>
-                                                    <div className="text-right tabular-nums text-text-primary">{row.planPrice}</div>
-                                                    <div className="text-right tabular-nums text-text-primary">{formatRub(row.planTotal)}</div>
-                                                    <div className="text-right tabular-nums text-text-primary">{row.actualQuantity ?? '—'}</div>
-                                                    <div className="text-right tabular-nums text-text-primary">{row.actualPrice ?? '—'}</div>
-                                                    <div className="text-right tabular-nums text-text-primary">{formatRub(row.forecastTotal)}</div>
-                                                    <div className={`text-right tabular-nums font-semibold ${row.diff > 0 ? 'text-red-300' : row.diff < 0 ? 'text-emerald-300' : 'text-text-secondary'}`}>{formatSignedRub(row.diff)}</div>
-                                                    <div className="text-right tabular-nums text-text-primary">{row.diffPct > 0 ? '+' : ''}{row.diffPct}%</div>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </>
+                <nav aria-label="Режим аналитики">
+                    {modeButtons.map(([key, label, icon]) => (
+                        <button key={key} aria-pressed={activeMode === key} onClick={() => setActiveMode(key)}>
+                            <I n={icon}/>{label}
+                        </button>
+                    ))}
+                    {activeMode !== 'overview' && (selectedCategory || itemQuery || amountThreshold || categoryTableQuery || detailPreset !== 'all') && <button className="reset-link" onClick={resetFilters}>Сбросить фильтры</button>}
+                </nav>
+                {activeMode === 'overview' ? (
+                    !estimatesInPeriod.length ? (
+                        <section className="empty panel">
+                            <h2>В этом периоде нет смет</h2>
+                            <button className="box" onClick={() => selectPeriod('all')}>Показать всё время</button>
+                        </section>
                     ) : (
-                        <EmptyState title="Выберите смету для план-факт аналитики" description="Используйте поле «Смета 1» выше. После заполнения факта в редакторе здесь появятся отклонения по позициям и категориям." />
-                    )}
-                </div>
-            )}
-
-            {activeMode === 'compare' && (
-                <div className="space-y-6">
-                    {comparisonAnalytics && detailedComparison?.est1 && detailedComparison?.est2 ? (
-                        <>
-                            <div className="bg-surface border border-border rounded-xl p-5 shadow">
-                                <div className="grid grid-cols-1 xl:grid-cols-[1fr_auto_1fr] gap-4 xl:items-stretch">
-                                    <div className="rounded-lg border border-border bg-background/40 p-4">
-                                        <div className="text-xs uppercase tracking-wide text-text-secondary">База сравнения</div>
-                                        <div className="mt-2 text-lg font-semibold text-text-primary truncate">{detailedComparison.est1.estimateNumber}</div>
-                                        <div className="mt-1 text-sm text-text-secondary truncate">{detailedComparison.est1.client}</div>
-                                        <div className="mt-4 text-2xl font-bold tabular-nums text-text-primary">{formatRub(comparisonAnalytics.total1)}</div>
-                                        <div className="mt-1 text-xs text-text-secondary">{parseCalendarDate(detailedComparison.est1.date).toLocaleDateString('ru-RU')}</div>
-                                    </div>
-
-                                    <div className="rounded-lg border border-border bg-background/60 p-5 flex flex-col justify-center text-center min-w-[240px]">
-                                        <div className="text-xs uppercase tracking-wide text-text-secondary">Итоговое отклонение</div>
-                                        <div className={`mt-3 text-3xl sm:text-4xl font-bold tabular-nums ${
-                                            comparisonAnalytics.diff > 0
-                                                ? 'text-red-200'
-                                                : comparisonAnalytics.diff < 0
-                                                    ? 'text-emerald-200'
-                                                    : 'text-text-primary'
-                                        }`}>
-                                            {formatSignedRub(comparisonAnalytics.diff)}
-                                        </div>
-                                        <div className="mt-2 text-sm text-text-secondary">
-                                            {formatSignedPercent(comparisonAnalytics.diffPct)} к первой смете
-                                        </div>
-                                        <div className="mt-4 flex justify-center gap-2 flex-wrap">
-                                            <span className="rounded-lg border border-red-500/20 bg-red-500/10 px-2.5 py-1 text-xs text-red-100">новых: {comparisonAnalytics.itemStats.added}</span>
-                                            <span className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-100">удалённых: {comparisonAnalytics.itemStats.removed}</span>
-                                            <span className="rounded-lg border border-amber-500/20 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-100">цены: {comparisonAnalytics.itemStats.priceChanged}</span>
-                                            <span className="rounded-lg border border-cyan-500/20 bg-cyan-500/10 px-2.5 py-1 text-xs text-cyan-100">объёмы: {comparisonAnalytics.itemStats.qtyChanged}</span>
-                                        </div>
-                                    </div>
-
-                                    <div className="rounded-lg border border-border bg-background/40 p-4">
-                                        <div className="text-xs uppercase tracking-wide text-text-secondary">Сравниваемая смета</div>
-                                        <div className="mt-2 text-lg font-semibold text-text-primary truncate">{detailedComparison.est2.estimateNumber}</div>
-                                        <div className="mt-1 text-sm text-text-secondary truncate">{detailedComparison.est2.client}</div>
-                                        <div className="mt-4 text-2xl font-bold tabular-nums text-text-primary">{formatRub(comparisonAnalytics.total2)}</div>
-                                        <div className="mt-1 text-xs text-text-secondary">{parseCalendarDate(detailedComparison.est2.date).toLocaleDateString('ru-RU')}</div>
+                        <div className="overview-grid">
+                            <OverviewSummary rows={estimatesInPeriod} total={totalEstimateValue} previous={previousTotal}
+                                averagePrice={costPerSqmData.length ? averageCostPerSqm : null}
+                                workShare={marginData.length ? averageMargin : null} onOpenEstimate={onOpenEstimate}
+                                listOpen={listOpen} setListOpen={setListOpen}/>
+                            <Trend rows={estimatesInPeriod} prev={previousEstimates} start={start} end={end}
+                                category={selectedCategory} clear={() => setSelectedCategory('')} sectionLabel={sectionLabel}/>
+                            <Structure rows={estimatesInPeriod} category={selectedCategory} setCategory={setSelectedCategory}
+                                open={() => setListOpen(true)} sectionLabel={sectionLabel}/>
+                            <SqmByPackageSection estimates={estimatesInPeriod} onUpdateSqmFields={onUpdateSqmFields}
+                                onOpenEstimate={onOpenEstimate} periodLabel={kpiSubtitlePeriod}/>
+                        </div>
+                    )
+                ) : (
+                    <div className="analysis">
+                        <div className="selectors">
+                            <EstimateDropdown label={activeMode === 'actual' ? 'Смета' : 'Базовая смета'}
+                                options={options} valueId={selectedEstimate1} onChange={setSelectedEstimate1}/>
+                            {activeMode !== 'actual' && <>
+                                <button className="box" aria-label="Поменять сметы местами" onClick={() => {
+                                    setSelectedEstimate1(selectedEstimate2);
+                                    setSelectedEstimate2(selectedEstimate1);
+                                }}><I n="swap"/></button>
+                                <EstimateDropdown label="Сравниваемая смета" options={options}
+                                    valueId={selectedEstimate2} onChange={setSelectedEstimate2}/>
+                            </>}
+                            {selectedCategory && <button className="link" onClick={() => setSelectedCategory('')}>
+                                {sectionLabel(selectedCategory)} <I n="close"/>
+                            </button>}
+                        </div>
+                        {activeMode === 'actual' && (summary && actualComparison ? <>
+                            <Metrics pairs={[
+                                ['План', formatRub(summary.planTotal)],
+                                [`Факт · ${summary.filledItems} из ${summary.totalItems}`, formatRub(summary.actualFilledTotal)],
+                                ['Прогноз', formatRub(summary.forecastTotal)],
+                                ['Отклонение', formatSignedRub(summary.diff)],
+                            ]}/>
+                            <section className="panel">
+                                <div className="row wrap">
+                                    <h2>Исполнение сметы</h2>
+                                    <div className="controls wrap">
+                                        {filterCategory(actualComparison.estimate.items.map(item => item.category))}
+                                        <select aria-label="Показать позиции" value={showAllActual ? 'all' : 'diff'}
+                                            onChange={e => setShowAllActual(e.target.value === 'all')}>
+                                            <option value="diff">С отклонениями</option><option value="all">Все позиции</option>
+                                        </select>
+                                        <ExportButtons disabled={!factRows.length} save={exportActual}/>
                                     </div>
                                 </div>
-
+                                {summary.filledItems < summary.totalItems && <p>Если факт не заполнен, в прогноз входит плановая сумма.</p>}
+                                <ReportTable columns={[
+                                    ['Позиция'], ['Раздел'], ['Кол-во'], ['Цена', 'price'], ['План', 'rub'], ['Факт, кол-во'],
+                                    ['Факт, цена', 'price'], ['Факт', 'rub'], ['Прогноз', 'rub'], ['Отклонение', 'diff'], ['Изм.', 'pct'],
+                                ]} rows={factRows.map(r => ({ id: r.id, cells: [
+                                    [r.name, r.planUnit, r.isActualOnly && 'новая по факту'].filter(Boolean).join(' · '),
+                                    sectionLabel(r.category), r.planQuantity, r.planPrice, r.planTotal,
+                                    r.actualQuantity != null && r.actualUnit !== r.planUnit ? `${r.actualQuantity} ${r.actualUnit}` : r.actualQuantity,
+                                    r.actualPrice, r.actualTotal, r.forecastTotal, r.diff, r.diffPct,
+                                ] }))}/>
+                            </section>
+                            <details><summary>План и прогноз по разделам · {formatSignedPercent(summary.diffPct)} к плану</summary>
+                                <ReportTable columns={[[ 'Раздел' ], ['План','rub'], ['Прогноз','rub'], ['Разница','diff'], ['Изменение','pct']]}
+                                    rows={actualComparison.categories.map(r => ({id:r.category,cells:[sectionLabel(r.category),r.plan,r.forecast,r.diff,r.diffPct]}))}
+                                    onSelect={id => setSelectedCategory(id === selectedCategory ? '' : id)}/>
+                            </details>
+                        </> : <section className="panel empty">Выберите смету для план-факт аналитики</section>)}
+                        {activeMode !== 'actual' && (!est1 || !est2) && <section className="panel empty">Выберите две сметы для сравнения</section>}
+                        {activeMode === 'compare' && comparisonAnalytics && <>
+                            <Metrics pairs={[
+                                [names[0], formatRub(comparisonAnalytics.total1)], [names[1], formatRub(comparisonAnalytics.total2)],
+                                ['Разница', formatSignedRub(comparisonAnalytics.diff)],
+                                ['К первой смете', comparisonAnalytics.total1 ? formatSignedPercent(comparisonAnalytics.diffPct) : '—'],
+                            ]}/>
+                            <section className="panel">
+                                <div className="row wrap">
+                                    <h2>Вклад разделов в разницу</h2>
+                                    <div className="controls wrap">
+                                        <button className="box" onClick={() => openDetails()}>Все позиции <I n="next"/></button>
+                                        <ExportButtons disabled={!comparisonAnalytics.categoryScheme.length} save={onExportCategories}/>
+                                    </div>
+                                </div>
+                                <ReportTable columns={[['Раздел'], [names[0],'rub'], [names[1],'rub'], ['Разница','diff'], ['Изменение','pct']]}
+                                    rows={comparisonAnalytics.categoryScheme.map(r => ({ id: r.category, cells: [
+                                        sectionLabel(r.category), r.v1, r.v2, r.diff, r.v1 ? r.diffPct : r.v2 ? 'Новый' : null,
+                                    ] }))} onSelect={openDetails}/>
+                            </section>
+                        </>}
+                        {activeMode === 'details' && detailSummary && <>
+                            <Metrics pairs={[
+                                [names[0], formatRub(detailSummary.sum1)], [names[1], formatRub(detailSummary.sum2)],
+                                ['Разница', formatSignedRub(detailSummary.diff)], ['Позиций', detailSummary.visible],
+                            ]}/>
+                            <section className="panel">
+                                <div className="row wrap">
+                                    <h2>Изменения по позициям</h2>
+                                    <ExportButtons disabled={!detailSummary.visible} save={exportDetails}/>
+                                </div>
+                                <div className="controls wrap search">
+                                    <input aria-label="Поиск позиции" placeholder="Поиск позиции" value={itemQuery} onChange={e => setItemQuery(e.target.value)}/>
+                                    {filterCategory(allCategoryKeys)}
+                                    <select aria-label="Тип изменений" value={detailPreset} onChange={e => setDetailPreset(e.target.value as DetailFilterPreset)}>
+                                        {detailFilterButtons.map(f => <option key={f.key} value={f.key}>{f.key === 'all' ? 'Все изменения' : f.label}</option>)}
+                                    </select>
+                                    <label>Порог, ₽ <input type="number" min="0" placeholder="0" value={amountThreshold}
+                                        onChange={e => setAmountThreshold(e.target.value)}/></label>
+                                    {detailPreset === 'significant' && <label>Порог, % <input type="number" min="0" value={significantThreshold}
+                                        onChange={e => setSignificantThreshold(clamp(Number(e.target.value), 0, 999))}/></label>}
+                                </div>
+                                <ReportTable columns={[
+                                    ['Позиция'], ['Раздел'], ['Кол-во 1'], ['Цена 1','price'], ['Сумма 1','rub'],
+                                    ['Кол-во 2'], ['Цена 2','price'], ['Сумма 2','rub'], ['Разница','diff'],
+                                ]} rows={detailSummary.visibleRows.map(r => ({ id: `${r.name}___${r.unit || ''}`, cells: [
+                                    [r.name,r.unit].filter(Boolean).join(' · '), sectionLabel(r.category || 'ОБЩАЯ'),
+                                    r.qty1,r.price1,r.total1,r.qty2,r.price2,r.total2,r.diff,
+                                ] }))}/>
+                            </section>
+                        </>}
+                    </div>
+                )}
+            </div>
+            {activeMode === 'compare' && comparisonAnalytics && detailedComparison.est1 && detailedComparison.est2 && (
+                <details className="mt-4">
+                    <summary className="cursor-pointer text-sm text-text-secondary">Графики и причины отклонений</summary>
+                    <div className="space-y-6">
+                        <div>
                                 <div className="mt-5 grid grid-cols-1 lg:grid-cols-3 gap-3">
                                     {comparisonAnalytics.topCategoryDrivers.slice(0, 3).map(driver => (
                                         <button
@@ -1662,105 +1353,20 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                                     </div>
                                 )}
                             </div>
-                        </>
-                    ) : (
-                        <EmptyState
-                            title="Выберите две сметы для сравнения"
-                            description="После выбора появятся итоговая разница, ключевые причины отклонений, графики и инженерная схема категорий."
-                        />
-                    )}
-                </div>
+                    </div>
+                </details>
             )}
 
-            {/* Графики — grid */}
-            {(activeMode === 'overview' || activeMode === 'details') && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {activeMode === 'overview' && (
-                <details className="lg:col-span-2"><summary className="cursor-pointer text-sm text-text-secondary">Дополнительные графики</summary><div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4">
-                <div className="bg-surface border border-border rounded-xl p-6 shadow transition hover:shadow-xl">
-                    <div className="flex items-center justify-between gap-3 mb-4">
-                        <div>
-                            <h2 className="text-xl font-semibold text-text-primary">Куда уходят деньги</h2>
-                            <div className="text-xs text-text-secondary mt-1">Топ категорий за {kpiSubtitlePeriod}</div>
-                        </div>
-                        <div className="text-xs text-text-secondary truncate">Лидер: {mostExpensiveCategory}</div>
-                    </div>
-                    <div className="space-y-3">
-                        {overviewCategoryBars.map(category => (
-                            <button
-                                key={category.name}
-                                type="button"
-                                onClick={() => setSelectedCategory(prev => (prev === category.name ? '' : category.name))}
-                                className={`w-full rounded-lg border p-3 text-left transition ${
-                                    selectedCategory === category.name
-                                        ? 'border-primary bg-background/70'
-                                        : 'border-border bg-background/30 hover:border-primary'
-                                }`}
-                            >
-                                <div className="flex items-center justify-between gap-3">
-                                    <div className="min-w-0">
-                                        <div className="text-sm font-semibold text-text-primary truncate">{category.name}</div>
-                                        <div className="text-xs text-text-secondary mt-0.5">{category.share}% от выбранного периода</div>
-                                    </div>
-                                    <div className="text-sm font-semibold tabular-nums text-text-primary">{formatRub(category.value)}</div>
-                                </div>
-                                <div className="mt-3 h-2 rounded-full bg-background border border-border overflow-hidden">
-                                    <div
-                                        className="h-full rounded-full"
-                                        style={{ width: `${clamp(category.share, 3, 100)}%`, background: getCategoryColor(category.name) }}
-                                    />
-                                </div>
-                            </button>
-                        ))}
-                        {!overviewCategoryBars.length && (
-                            <div className="rounded-lg border border-border bg-background/30 p-6 text-sm text-text-secondary">
-                                За выбранный период нет категорий для анализа.
-                            </div>
-                        )}
-                    </div>
-                </div>
-
-                <div className="bg-surface border border-border rounded-xl p-6 shadow transition hover:shadow-xl">
-                    <div className="flex items-center justify-between gap-3 mb-4">
-                        <div>
-                            <h2 className="text-xl font-semibold text-text-primary">Финансовый тренд</h2>
-                            <div className="text-xs text-text-secondary mt-1">
-                                {selectedCategory ? `Категория: ${selectedCategory}` : 'Все категории'} • {kpiSubtitlePeriod}
-                            </div>
-                        </div>
-                    </div>
-                    <ResponsiveContainer width="100%" height={chartHeight}>
-                        <LineChart data={expenseTrends}>
-                            <defs>
-                                <linearGradient id="trendStroke" x1="0" y1="0" x2="1" y2="0">
-                                    <stop offset="0%" stopColor="#06B6D4" />
-                                    <stop offset="100%" stopColor="#7C3AED" />
-                                </linearGradient>
-                            </defs>
-                            <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="rgba(148,163,184,0.18)" />
-                            <XAxis dataKey="day" tickFormatter={(v) => formatDateRu(String(v))} tick={CHART_TICK_STYLE} axisLine={CHART_AXIS_STYLE} tickLine={CHART_AXIS_STYLE} />
-                            <YAxis tickFormatter={(v) => `${Math.round(Number(v) / 1000)}k`} tick={CHART_TICK_STYLE} axisLine={CHART_AXIS_STYLE} tickLine={CHART_AXIS_STYLE} />
-                            <Tooltip labelFormatter={(v) => formatDateRu(String(v))} formatter={(value: any) => [formatRub(Number(value || 0)), 'Расходы']} contentStyle={CHART_TOOLTIP_STYLE} labelStyle={CHART_TOOLTIP_LABEL_STYLE} itemStyle={CHART_TOOLTIP_ITEM_STYLE} />
-                            <Line
-                                type="monotone"
-                                dataKey="total"
-                                name="Сумма"
-                                stroke="url(#trendStroke)"
-                                strokeWidth={3}
-                                dot={{ r: 3 }}
-                                isAnimationActive
-                                animationDuration={650}
-                            />
-                        </LineChart>
-                    </ResponsiveContainer>
-                </div>
-
+            {activeMode === 'overview' && (marginData.length > 1 || costPerSqmData.length > 1) && (
+                <details>
+                    <summary className="cursor-pointer text-sm text-text-secondary">Дополнительные графики</summary>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4">
                 {marginData.length > 1 && (
                     <div className="bg-surface border border-border rounded-xl p-6 shadow transition hover:shadow-xl">
                         <div className="flex items-center justify-between gap-3 mb-4">
                             <div>
                                 <h2 className="text-xl font-semibold text-text-primary">Эффективность работ</h2>
-                                <div className="text-xs text-text-secondary mt-1">Маржа по сметам в выбранном периоде</div>
+                                <div className="text-xs text-text-secondary mt-1">Доля работ по сметам в выбранном периоде</div>
                             </div>
                         </div>
                         <ResponsiveContainer width="100%" height={chartHeight}>
@@ -1770,12 +1376,12 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                                 <YAxis domain={[0, 100]} unit="%" tick={CHART_TICK_STYLE} axisLine={CHART_AXIS_STYLE} tickLine={CHART_AXIS_STYLE} />
                                 <Tooltip
                                     labelFormatter={(v) => formatDateRu(String(v))}
-                                    formatter={(value: any) => [`${value}%`, 'Маржа']}
+                                    formatter={(value: any) => [`${value}%`, 'Доля работ']}
                                     contentStyle={CHART_TOOLTIP_STYLE}
                                     labelStyle={CHART_TOOLTIP_LABEL_STYLE}
                                     itemStyle={CHART_TOOLTIP_ITEM_STYLE}
                                 />
-                                <Line type="monotone" dataKey="margin" name="Маржа %" stroke="#F59E0B" strokeWidth={3} dot={{ r: 3 }} isAnimationActive animationDuration={650} />
+                                <Line type="monotone" dataKey="margin" name="Доля работ %" stroke="#F59E0B" strokeWidth={3} dot={{ r: 3 }} isAnimationActive animationDuration={650} />
                             </LineChart>
                         </ResponsiveContainer>
                     </div>
@@ -1810,7 +1416,9 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                 </div></details>
                 )}
 
-                {activeMode === 'details' && (
+            {activeMode === 'details' && (est1 || est2) && (
+                <details className="mt-4">
+                <summary className="cursor-pointer text-sm text-text-secondary">Графики и таблицы по разделам</summary>
                 <div className="bg-surface border border-border rounded-xl p-6 shadow lg:col-span-2 transition hover:shadow-xl">
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
                         <div>
@@ -2055,13 +1663,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                                         if (selectedCategory && category !== selectedCategory) return null;
 
                                         const allItems = detailedComparison.itemsComparison.filter(it => (it.category || 'ОБЩАЯ') === category);
-                                        const q = itemQuery.trim().toLowerCase();
-                                        let filteredItems = allItems.filter(it => {
-                                            if (!matchesDetailPreset(it, detailPreset)) return false;
-                                            if (q && !`${it.name} ${it.unit || ''} ${it.category || ''}`.toLowerCase().includes(q)) return false;
-                                            return true;
-                                        });
-                                        filteredItems = itemsRowSort(filteredItems);
+                                        const filteredItems = itemsRowSort((detailSummary?.visibleRows ?? []).filter(it => (it.category || 'ОБЩАЯ') === category));
 
                                         const categorySum = filteredItems.reduce((s, it) => s + (it.diff || 0), 0);
                                         const share = Math.round((Math.abs(categorySum) / totalAbsDiffAllCats) * 100);
@@ -2191,8 +1793,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                         </div>
                     )}
                 </div>
-                )}
-            </div>
+                </details>
             )}
         </div>
     );
