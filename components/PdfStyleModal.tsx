@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
 import FocusLock from 'react-focus-lock';
+import type { Estimate } from '../types';
+import { ClientEstimatePreview } from './ClientEstimatePreview';
 
 type PdfStyle = 'simple' | 'colored' | 'word-contract';
 
 interface PdfStyleModalProps {
+    estimate: Estimate | null;
     onClose: () => void;
     onSelectStyle: (style: PdfStyle, title: string) => void | Promise<void>;
 }
 
-const PdfStyleModal: React.FC<PdfStyleModalProps> = ({ onClose, onSelectStyle }) => {
+const PdfStyleModal: React.FC<PdfStyleModalProps> = ({ estimate, onClose, onSelectStyle }) => {
     const [pendingStyle, setPendingStyle] = useState<PdfStyle | null>(null);
     const [title, setTitle] = useState('Смета');
     const isGenerating = pendingStyle !== null;
@@ -55,6 +58,7 @@ const PdfStyleModal: React.FC<PdfStyleModalProps> = ({ onClose, onSelectStyle })
                         </p>
                     </div>
 
+                    {estimate && <div className="mb-5"><ClientEstimatePreview estimate={estimate} format="PDF" /></div>}
                     <label htmlFor="client-pdf-title" className="mb-5 block text-sm font-semibold text-text-primary">
                         Название сметы в PDF
                         <input id="client-pdf-title" type="text" value={title} onChange={event => setTitle(event.target.value)} maxLength={80} placeholder="Например: Смета на строительство дома" className="mt-2 min-h-11 w-full rounded-md border border-border bg-background px-3 text-text-primary focus:border-primary focus:outline-none" />

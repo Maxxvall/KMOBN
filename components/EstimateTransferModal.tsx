@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { downloadBlob } from '../services/download';
 import FocusLock from 'react-focus-lock';
 import type { Estimate } from '../types';
 import { createEstimateTransfer, parseEstimateTransfer } from '../services/dataTransfer';
 import { FileDropzone, type FileUploadResult } from './ui/file-upload';
+import type { TransferAudience } from '../services/clientEstimate';
+import { ClientEstimatePreview } from './ClientEstimatePreview';
 
 type EstimateTransferModalProps = {
     mode: 'share' | 'import';
@@ -29,10 +31,10 @@ const copyToClipboard = async (text: string): Promise<void> => {
     if (!copied) throw new Error('Не удалось скопировать данные. Скачайте файл и отправьте его.');
 };
 
-const downloadTransfer = (estimate: Estimate) => {
-    const blob = new Blob([createEstimateTransfer(estimate)], { type: 'application/json' });
+const downloadTransfer = (estimate: Estimate, code: string, audience: TransferAudience) => {
+    const blob = new Blob([code], { type: 'application/json' });
     const safeNumber = estimate.estimateNumber.replace(/[^a-zа-яё0-9_-]+/gi, '-');
-    downloadBlob(blob, `смета-${safeNumber || 'обмен'}.json`);
+    downloadBlob(blob, `смета-${safeNumber || 'обмен'}-${audience === 'client' ? 'клиенту' : 'коллеге'}.json`);
 };
 
 const EstimateTransferModal: React.FC<EstimateTransferModalProps> = ({ mode, estimate, onClose, onImport }) => {
@@ -41,10 +43,22 @@ const EstimateTransferModal: React.FC<EstimateTransferModalProps> = ({ mode, est
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [colleagueTarget, setColleagueTarget] = useState<Estimate | null>(null);
+    const audience: TransferAudience = estimate && colleagueTarget === estimate ? 'colleague' : 'client';
+    const transfer = useMemo(() => {
+        if (mode !== 'share' || !estimate) return null;
+        try {
+            const code = createEstimateTransfer(estimate, audience);
+            return { code, document: parseEstimateTransfer(code) };
+        } catch (reason) {
+            return { error: reason instanceof Error ? reason.message : 'Не удалось подготовить смету.' };
+        }
+    }, [mode, estimate, audience]);
     const fileResultRef = useRef<Map<File, FileUploadResult>>(new Map());
 
     useEffect(() => {
         fileResultRef.current.clear();
+        setColleagueTarget(null);
         setPayload('');
         setPreview(null);
         setError(null);
@@ -70,12 +84,17 @@ const EstimateTransferModal: React.FC<EstimateTransferModalProps> = ({ mode, est
     };
 
     const handleCopy = async () => {
-        if (!estimate) return;
+        if (!transfer?.code || isSubmitting) return;
+        setIsSubmitting(true);
+        setError(null);
+        setNotice(null);
         try {
-            await copyToClipboard(createEstimateTransfer(estimate));
-            setNotice('Смета скопирована. Отправьте этот код получателю в мессенджере.');
+            await copyToClipboard(transfer.code);
+            setNotice(audience === 'client' ? 'Скопирована клиентская смета.' : 'В буфере рабочая копия. Не передавайте её клиенту.');
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : 'Не удалось скопировать смету.');
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
@@ -138,7 +157,7 @@ const EstimateTransferModal: React.FC<EstimateTransferModalProps> = ({ mode, est
                         <h2 id="estimate-transfer-title" className="text-xl font-bold text-text-primary sm:text-2xl">{title}</h2>
                         <p className="mt-2 text-sm leading-relaxed text-text-secondary">
                             {isShare
-                                ? 'Передаётся только выбранная версия сметы — без каталога материалов, работ и других данных.'
+                                ? 'Выберите получателя. Код и файл JSON содержат одну версию сметы. Ничего не отправляется автоматически.'
                                 : 'Вставьте код из сообщения или выберите файл. Перед добавлением вы увидите, какую смету получите.'}
                         </p>
                     </div>
@@ -149,12 +168,32 @@ const EstimateTransferModal: React.FC<EstimateTransferModalProps> = ({ mode, est
                                 <p className="font-semibold text-text-primary">{estimate.client || 'Без клиента'}</p>
                                 <p className="mt-1 text-text-secondary">{estimate.estimateNumber} · {estimate.area} м² · {estimate.total.toLocaleString('ru-RU')} ₽</p>
                             </div>
-                            <button type="button" onClick={() => void handleCopy()} className="min-h-11 w-full rounded-lg bg-primary px-4 py-2 font-semibold text-white transition hover:bg-primary-hover">
-                                Скопировать смету
-                            </button>
-                            <button type="button" onClick={() => downloadTransfer(estimate)} className="min-h-11 w-full rounded-lg border border-border bg-background px-4 py-2 font-semibold text-text-primary transition hover:bg-white/5">
-                                Скачать файл
-                            </button>
+                            <div role="group" aria-label="Кому передать смету" className="grid grid-cols-2 gap-2">
+                                {(['client', 'colleague'] as const).map(target => (
+                                    <button key={target} type="button" aria-pressed={audience === target} disabled={isSubmitting}
+                                        onClick={() => {
+                                            setColleagueTarget(target === 'colleague' ? estimate : null);
+                                            setError(null);
+                                            if (notice) setNotice('Буфер обмена не изменился. Скопируйте нужную версию заново.');
+                                        }}
+                                        className="min-h-11 rounded-lg border border-border font-semibold text-text-primary aria-pressed:border-primary aria-pressed:bg-primary/10">
+                                        {target === 'client' ? 'Клиенту' : 'Коллеге'}
+                                    </button>
+                                ))}
+                            </div>
+                            {audience === 'colleague' && <p role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-text-primary">
+                                Только для коллеги. В рабочей копии будут фактические расходы, закупочные цены, заметки и дополнительные позиции, если они заполнены.
+                            </p>}
+                            {transfer?.error && <p role="alert" className="text-sm text-text-primary">{transfer.error}</p>}
+                            {transfer?.document && <>
+                                {audience === 'client' && <ClientEstimatePreview estimate={transfer.document} format="JSON" />}
+                                <button type="button" disabled={isSubmitting} onClick={() => void handleCopy()} className="min-h-11 w-full rounded-lg bg-primary px-4 py-2 font-semibold text-white transition hover:bg-primary-hover">
+                                    {audience === 'client' ? 'Скопировать смету для клиента' : 'Скопировать рабочую смету'}
+                                </button>
+                                <button type="button" disabled={isSubmitting} onClick={() => downloadTransfer(transfer.document, transfer.code, audience)} className="min-h-11 w-full rounded-lg border border-border bg-background px-4 py-2 font-semibold text-text-primary transition hover:bg-white/5">
+                                    Скачать файл {audience === 'client' ? 'для клиента' : 'для коллеги'}
+                                </button>
+                            </>}
                         </div>
                     )}
 

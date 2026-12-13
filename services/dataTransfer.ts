@@ -11,7 +11,7 @@ import {
 } from '../types';
 import { generateEstimateNumber } from './estimateNumber';
 import { normalizeEstimateSectionsDocument } from './estimateSections';
-import { toClientEstimate } from './clientEstimate';
+import { toClientEstimate, toColleagueEstimate, type TransferAudience } from './clientEstimate';
 import type { CacheTableKey } from './indexedDbCache';
 import {
     getWorkspaceUserId,
@@ -49,13 +49,12 @@ const isObject = (value: unknown): value is Record<string, unknown> => (
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 );
 
-export const createEstimateTransfer = (estimate: Estimate): string => {
-  const [exportableEstimate] = prepareEstimatesForExport([toClientEstimate(estimate)]);
+export const createEstimateTransfer = (estimate: Estimate, audience: TransferAudience = 'client'): string => {
   const payload: EstimateTransferPayload = {
     format: ESTIMATE_TRANSFER_FORMAT,
     schemaVersion: ESTIMATE_TRANSFER_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
-    estimate: exportableEstimate,
+    estimate: audience === 'colleague' ? toColleagueEstimate(estimate) : toClientEstimate(estimate),
   };
   return JSON.stringify(payload);
 };

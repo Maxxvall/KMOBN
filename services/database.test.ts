@@ -106,6 +106,29 @@ describe('stripImportedServiceFields', () => {
 });
 
 describe('estimate transfer', () => {
+  const item = { id: 'line', name: 'Каркас', category: EstimateCategory.WALLS, unit: 'шт',
+    quantity: 1, price: 2_000, total: 2_000, note: 'Внутренняя закупка', catalogWorkId: 'library',
+    actual: { quantity: 1, price: 1_200, note: 'Оптовая цена', future: 'private' } };
+  const sourceWithCosts = { ...createEstimate('one'), total: 2_000, baseDocument: { data: 'private' },
+    items: [item, { ...item, id: 'actual', name: 'Доплата', quantity: 0, price: 0, total: 0,
+      isActualOnly: true, actual: { quantity: 1, price: 800 } }] };
+
+  it('defaults to client JSON and never serializes private data from nested entries', () => {
+    const text = createEstimateTransfer(sourceWithCosts);
+    expect(text).not.toMatch(/private|Внутренняя закупка|Оптовая цена|Доплата|1200|library|"actual"/);
+    expect(parseEstimateTransfer(text)).toMatchObject({ total: 2_000, items: [{ name: 'Каркас', price: 2_000 }] });
+  });
+
+  it('shares checks and notes with a colleague only on request, without sync data or other documents', () => {
+    const text = createEstimateTransfer(sourceWithCosts, 'colleague');
+    expect(text).not.toContain('private');
+    const work = parseEstimateTransfer(text);
+    expect(work.items[0]).toMatchObject({ note: 'Внутренняя закупка', actual: { price: 1_200, note: 'Оптовая цена' } });
+    expect(work.items[1]).toMatchObject({ isActualOnly: true, actual: { price: 800 } });
+    expect(createEstimateTransfer(sourceWithCosts)).not.toContain('Внутренняя закупка');
+    expect(prepareEstimatesForExport([sourceWithCosts])[0].items).toEqual(sourceWithCosts.items);
+  });
+
   it('exports and reads exactly one sanitized estimate', () => {
     const futureSection = 'БУДУЩИЙ РАЗДЕЛ' as EstimateCategory;
     const source: Estimate = {

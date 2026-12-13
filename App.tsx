@@ -37,7 +37,7 @@ import supabase, { isSupabaseConfigured } from './services/supabase';
 import { useDebouncedSave } from './hooks/useDebouncedSave';
 import { useEstimateCrud } from './hooks/useEstimateCrud';
 import { normalizeEstimateChains } from './services/estimateLifecycle';
-import { toClientEstimate } from './services/clientEstimate';
+import { toClientPdfEstimate } from './services/clientEstimate';
 import {
     getUserSubscription,
     incrementAiUsage,
@@ -1520,7 +1520,12 @@ const App: React.FC = () => {
             );
             return;
         }
-        setPendingExportEstimate(toClientEstimate(estimate));
+        try {
+            setPendingExportEstimate(toClientPdfEstimate(estimate));
+        } catch (reason) {
+            alert(reason instanceof Error ? reason.message : 'Проверьте данные сметы перед созданием PDF.');
+            return;
+        }
         setShowPdfStyleModal(true);
     }, [beginEditor, setEditorValidationResult, setPendingExportEstimate, setShowPdfStyleModal]);
 
@@ -2452,6 +2457,7 @@ const App: React.FC = () => {
             )}
             {showPdfStyleModal && (
                 <PdfStyleModal
+                    estimate={pendingExportEstimate}
                     onClose={() => {
                         setShowPdfStyleModal(false);
                         setPendingExportEstimate(null);
