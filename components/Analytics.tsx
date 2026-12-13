@@ -7,7 +7,7 @@ import { SqmByPackageSection } from './analytics/SqmByPackageSection';
 import { buildActualComparisons, calculateActualSummary, orderActualComparisonsForExport } from '../services/estimateActuals';
 import { getSectionLabel } from '../services/estimateSections';
 import { useOptionalEstimateSections } from '../contexts/EstimateSectionsContext';
-import { IconDocument, IconDocumentText, IconGraphUp, IconRuble, IconRuler, IconStar } from '@devigner-ui/icons';
+import { IconDocument } from '@devigner-ui/icons';
 import { DateRangePicker } from './ui/date-range-picker';
 import { formatLocalDateRu as formatDateRu, localDayKey as dateKey, parseCalendarDate } from '../services/calendarDate';
 
@@ -598,7 +598,6 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         return Math.round(marginData.reduce((s, d) => s + d.margin, 0) / marginData.length);
     }, [marginData]);
 
-    const marginTone: 'up' | 'down' | 'flat' = averageMargin >= 40 ? 'up' : averageMargin >= 20 ? 'flat' : 'down';
 
     // Стоимость за м²
     const costPerSqmData = useMemo(() => {
@@ -656,7 +655,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         const cur = sumInRange(start, end);
         const prev = sumInRange(prevStart, prevEnd);
         if (prev === 0) {
-            return { pct: cur === 0 ? 0 : 100, tone: cur === 0 ? ('flat' as const) : ('up' as const), label };
+            return { pct: cur === 0 ? 0 : 100, tone: cur === 0 ? ('flat' as const) : ('up' as const), label, noBaseline: true };
         }
         const pct = Math.round(((cur - prev) / prev) * 100);
         const tone = pct > 0 ? ('up' as const) : pct < 0 ? ('down' as const) : ('flat' as const);
@@ -823,40 +822,6 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
         }
         return periodPreset === 'month' ? 'последний месяц' : periodPreset === 'quarter' ? 'последний квартал' : 'последний год';
     }, [customPeriodFrom, customPeriodTo, periodPreset]);
-
-    // Серии для самонарисовавшихся кривых KPI-карточек (только отображение —
-    // значения и метрики карточек не меняются).
-    const estimateCountsByDay = useMemo(() => {
-        const counts = new Map<string, number>();
-        estimatesInPeriod.forEach(e => {
-            const dk = dateKey(e.date);
-            if (!dk) return;
-            counts.set(dk, (counts.get(dk) || 0) + 1);
-        });
-        return counts;
-    }, [estimatesInPeriod]);
-
-    const turnoverByDay = useMemo(() => new Map(expenseTrends.map(t => [t.day, t.total])), [expenseTrends]);
-
-    const estimatesCountSeries = useMemo(() => trendDays.map(day => estimateCountsByDay.get(day) || 0), [estimateCountsByDay, trendDays]);
-
-    const turnoverSeries = useMemo(() => {
-        let acc = 0;
-        return expenseTrends.map(t => (acc += t.total));
-    }, [expenseTrends]);
-
-    const averageEstimateSeries = useMemo(() => {
-        let accTotal = 0;
-        let accCount = 0;
-        return trendDays.map(day => {
-            accTotal += turnoverByDay.get(day) || 0;
-            accCount += estimateCountsByDay.get(day) || 0;
-            return accCount > 0 ? Math.round(accTotal / accCount) : 0;
-        });
-    }, [estimateCountsByDay, turnoverByDay, trendDays]);
-
-    const costPerSqmSeries = useMemo(() => costPerSqmData.map(d => d.costPerSqm), [costPerSqmData]);
-    const marginSeries = useMemo(() => marginData.map(d => d.margin), [marginData]);
 
     const overviewCategoryBars = useMemo(() => {
         const total = categoryCosts.reduce((s, c) => s + c.value, 0) || 1;
@@ -1223,35 +1188,30 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
             <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3">
                 <div>
                     <h1 className="text-2xl sm:text-3xl font-bold text-text-primary">Аналитика смет</h1>
-                    <div className="text-sm text-text-secondary mt-1">
-                        Клик по сегменту круговой диаграммы фильтрует сравнения и тренды.
-                    </div>
+
                 </div>
             </div>
 
-            <div className="bg-surface border border-border rounded-xl p-2 shadow">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+            <div className="border-b border-border overflow-x-auto">
+                <div className="flex gap-6 min-w-max">
                     {modeButtons.map(mode => (
                         <button
                             key={mode.key}
                             type="button"
                             onClick={() => setActiveMode(mode.key)}
-                            className={`rounded-lg px-4 py-3 text-left transition border ${
-                                activeMode === mode.key
-                                    ? 'bg-background border-primary shadow-inner'
-                                    : 'border-transparent hover:bg-background/60'
-                            }`}
+                            className={`px-1 py-3 text-left transition border-b-2 ${activeMode === mode.key ? 'border-primary' : 'border-transparent hover:border-border'}`}
+                            aria-pressed={activeMode === mode.key}
                         >
                             <div className="text-sm font-semibold text-text-primary">{mode.label}</div>
-                            <div className="text-xs text-text-secondary mt-0.5">{mode.description}</div>
+
                         </button>
                     ))}
                 </div>
             </div>
 
             {/* Панель фильтров */}
-            <div className="bg-surface border border-border rounded-xl p-4 shadow">
-                <div className="flex flex-col lg:flex-row lg:items-end gap-4 lg:gap-6 flex-wrap">
+            <div className="flex flex-col lg:flex-row lg:items-end gap-4 lg:gap-6 flex-wrap">
+                <div className="flex flex-col lg:flex-row lg:items-end gap-4 lg:gap-6 flex-wrap w-full">
                     <div className="flex items-center gap-2 flex-wrap">
                         <div className="text-xs text-text-secondary w-full">Период</div>
                         <div className="inline-flex flex-wrap rounded-lg border border-border bg-background overflow-hidden">
@@ -1290,7 +1250,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                         )}
                     </div>
 
-                    <div className="flex flex-col sm:flex-row gap-4 flex-wrap">
+                    <div className={`flex flex-col sm:flex-row gap-4 flex-wrap ${activeMode === 'overview' ? 'hidden' : ''}`}>
                         <EstimateDropdown label="Смета 1" options={options} valueId={selectedEstimate1} onChange={setSelectedEstimate1} />
                         <EstimateDropdown label="Смета 2" options={options} valueId={selectedEstimate2} onChange={setSelectedEstimate2} />
                     </div>
@@ -1302,7 +1262,6 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                             setSelectedEstimate1('');
                             setSelectedEstimate2('');
                             setSelectedCategory('');
-                            setActiveMode('compare');
                             setPeriodPreset('quarter');
                             setCustomPeriodFrom('');
                             setCustomPeriodTo('');
@@ -1319,63 +1278,45 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                 </div>
             </div>
 
-            {/* KPI карточки */}
             {activeMode === 'overview' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
-                <KpiCard
-                    title="Смет за период"
-                    value={String(totalEstimates)}
-                    subtitle={kpiSubtitlePeriod}
-                    accentClassName="bg-gradient-to-br from-slate-400/10 to-transparent"
-                    icon={<IconDocumentText aria-hidden="true" className="size-5 text-white" />}
-                    series={estimatesCountSeries}
-                />
-                <KpiCard
-                    title="Оборот по сметам"
-                    value={formatRub(totalEstimateValue)}
-                    subtitle={kpiSubtitlePeriod}
-                    badge={{ label: dynamicsLabel, tone: trendTone }}
-                    accentClassName="bg-gradient-to-br from-cyan-500/15 to-transparent"
-                    icon={<IconRuble aria-hidden="true" className="size-5 text-white" />}
-                    series={turnoverSeries}
-                />
-                <KpiCard
-                    title="Средняя смета"
-                    value={formatRub(averageEstimate)}
-                    subtitle={totalEstimates ? `${totalEstimates} расчётов в выборке` : 'нет данных'}
-                    accentClassName="bg-gradient-to-br from-indigo-500/12 to-transparent"
-                    icon={<IconGraphUp aria-hidden="true" className="size-5 text-white" />}
-                    series={averageEstimateSeries}
-                />
-                <KpiCard
-                    title="Средняя стоимость за м²"
-                    value={costPerSqmData.length ? formatRub(averageCostPerSqm) : '—'}
-                    subtitle={costPerSqmData.length ? `${costPerSqmData.length} смет с площадью` : 'нет данных'}
-                    accentClassName="bg-gradient-to-br from-red-500/12 to-transparent"
-                    icon={<IconRuler aria-hidden="true" className="size-5 text-white" />}
-                    series={costPerSqmSeries}
-                />
-                <KpiCard
-                    title="Средняя маржа"
-                    value={marginData.length ? `${averageMargin}%` : '—'}
-                    subtitle={marginData.length ? `работы / (работы + материалы)` : 'нет данных'}
-                    badge={marginData.length ? { label: marginTone === 'up' ? 'Хорошо' : marginTone === 'flat' ? 'Норма' : 'Низкая', tone: marginTone } : undefined}
-                    accentClassName="bg-gradient-to-br from-emerald-500/12 to-transparent"
-                    icon={<IconStar aria-hidden="true" className="size-5 text-white" />}
-                    series={marginSeries}
-                />
-            </div>
-            )}
-
-            {/* Блок «Стоимость м² по комплектациям» — сразу после KPI-строки.
-                Период общий со страницей: сметы уже отфильтрованы estimatesInPeriod. */}
-            {activeMode === 'overview' && (
-            <SqmByPackageSection
-                estimates={estimatesInPeriod}
-                onUpdateSqmFields={onUpdateSqmFields}
-                onOpenEstimate={onOpenEstimate}
-                periodLabel={kpiSubtitlePeriod}
-            />
+                <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,39fr)_minmax(0,61fr)] gap-4">
+                    <section className="rounded-xl border border-border bg-surface p-5 sm:p-6">
+                        <h2 className="text-sm font-medium text-text-secondary">Оборот по сметам</h2>
+                        <div className="mt-2 text-3xl sm:text-4xl font-bold tabular-nums text-text-primary">{formatRub(totalEstimateValue)}</div>
+                        <div className="mt-2 text-xs text-text-secondary">{periodPreset !== 'all' && !selectedCategory && (('noBaseline' in periodDynamics && periodDynamics.noBaseline) ? 'Нет данных для сравнения' : <><span className={trendTone === 'up' ? 'text-emerald-400' : 'text-text-primary'}>{dynamicsLabel}</span> {periodDynamics.label}</>)}</div>
+                        <dl className="mt-5 border-t border-border pt-2 space-y-3 text-sm">
+                            {[
+                                ['Смет за период', String(totalEstimates)],
+                                ['Средняя смета', formatRub(averageEstimate)],
+                                ['Средняя цена за м²', costPerSqmData.length ? formatRub(averageCostPerSqm) : '—'],
+                                ['Средняя доля работ', marginData.length ? `${averageMargin}%` : '—'],
+                            ].map(([label, value]) => <div key={label} className="flex items-center justify-between gap-3"><dt className="text-text-secondary">{label}</dt><dd className="font-semibold tabular-nums text-text-primary">{value}</dd></div>)}
+                        </dl>
+                    </section>
+                    <section className="rounded-xl border border-border bg-surface p-5 sm:p-6 min-w-0">
+                        <h2 className="font-semibold text-lg text-text-primary">Динамика смет</h2>
+                        <p className="text-xs text-text-secondary mt-1 mb-4">{selectedCategory ? sectionLabel(selectedCategory) : 'Все категории'} · {kpiSubtitlePeriod}</p>
+                        {expenseTrends.length ? <ResponsiveContainer width="100%" height={210}>
+                            <LineChart data={expenseTrends}>
+                                <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="rgba(148,163,184,0.18)" />
+                                <XAxis dataKey="day" tickFormatter={(v) => formatDateRu(String(v))} tick={CHART_TICK_STYLE} axisLine={false} tickLine={false} />
+                                <YAxis width={60} tickFormatter={(v) => `${Math.round(Number(v) / 1000)} тыс.`} tick={CHART_TICK_STYLE} axisLine={false} tickLine={false} />
+                                <Tooltip labelFormatter={(v) => formatDateRu(String(v))} formatter={(value: any) => [formatRub(Number(value || 0)), 'Сумма']} contentStyle={CHART_TOOLTIP_STYLE} labelStyle={CHART_TOOLTIP_LABEL_STYLE} itemStyle={CHART_TOOLTIP_ITEM_STYLE} />
+                                <Line type="linear" dataKey="total" stroke="#ff5255" strokeWidth={2} dot={expenseTrends.length < 5} isAnimationActive={false} />
+                            </LineChart>
+                        </ResponsiveContainer> : <p className="py-16 text-sm text-text-secondary">За выбранный период смет нет.</p>}
+                    </section>
+                    <section className="rounded-xl border border-border bg-surface p-5 sm:p-6">
+                        <h2 className="font-semibold text-lg text-text-primary">Структура затрат</h2>
+                        <div className="mt-4 space-y-3">
+                            {overviewCategoryBars.map(category => <button key={category.name} type="button" onClick={() => setSelectedCategory(prev => prev === category.name ? '' : category.name)} aria-pressed={selectedCategory === category.name} className="w-full text-left flex items-center justify-between gap-3 text-sm hover:text-white">
+                                <span className="text-text-secondary truncate"><span className="inline-block w-2 h-2 rounded-full bg-primary mr-2" />{sectionLabel(category.name)}</span><span className="font-semibold tabular-nums whitespace-nowrap">{formatRub(category.value)}</span>
+                            </button>)}
+                            {!overviewCategoryBars.length && <p className="text-sm text-text-secondary">За выбранный период нет категорий для анализа.</p>}
+                        </div>
+                    </section>
+                    <SqmByPackageSection estimates={estimatesInPeriod} onUpdateSqmFields={onUpdateSqmFields} onOpenEstimate={onOpenEstimate} periodLabel={kpiSubtitlePeriod} />
+                </div>
             )}
 
             {activeMode === 'actual' && (
@@ -1735,7 +1676,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
             {(activeMode === 'overview' || activeMode === 'details') && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 {activeMode === 'overview' && (
-                <>
+                <details className="lg:col-span-2"><summary className="cursor-pointer text-sm text-text-secondary">Дополнительные графики</summary><div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4">
                 <div className="bg-surface border border-border rounded-xl p-6 shadow transition hover:shadow-xl">
                     <div className="flex items-center justify-between gap-3 mb-4">
                         <div>
@@ -1866,7 +1807,7 @@ const Analytics: React.FC<AnalyticsProps> = ({ estimates, isLoading, onUpdateSqm
                     </div>
                 )}
 
-                </>
+                </div></details>
                 )}
 
                 {activeMode === 'details' && (
