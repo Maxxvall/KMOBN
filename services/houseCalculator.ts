@@ -77,6 +77,13 @@ export const GLAZING_INSTALLATION_PRICE_PER_SQM = 2_000;
 export const INTERIOR_DOOR_PRICE = 15_000;
 export const INTERIOR_DOOR_INSTALLATION_PRICE = 6_000;
 export const ENTRANCE_DOOR_PRICE = 50_000;
+export const HOUSE_FINANCE_NOTE = 'Финансовая строка предварительного расчёта дома';
+
+// В старых черновиках финансовые начисления хранятся как работы.
+// Редактор может сохранить id и примечание при замене строки обычной работой.
+export const isHouseFinancialItem = (item: EstimateItem): boolean =>
+    ['Накладные расходы', 'Наценка компании', 'Резерв на отклонения', 'Налог'].includes(item.name)
+    && (/^house-finance-\d+-(?:\d+|tax)$/.test(item.id) || Boolean(item.note?.startsWith(HOUSE_FINANCE_NOTE)));
 
 export interface HouseFinancialBreakdown {
     materials: number;
@@ -196,7 +203,8 @@ export function selectLatestVersions(estimates: Estimate[]): Estimate[] {
 const projectDataIssue = (estimate: Estimate): string | undefined => {
     if (estimate.isArchived) return 'Смета в архиве.';
     if (!Number.isFinite(estimate.area) || estimate.area <= 0) return 'Укажите площадь дома больше нуля.';
-    if (!estimate.items?.some(item => Number.isFinite(item.quantity) && item.quantity > 0 && Number.isFinite(item.price) && item.price > 0)) {
+    if (!estimate.items?.some(item => !item.isActualOnly && !isHouseFinancialItem(item)
+        && Number.isFinite(item.quantity) && item.quantity > 0 && Number.isFinite(item.price) && item.price > 0)) {
         return 'Добавьте хотя бы одну позицию с количеством и ценой больше нуля.';
     }
 };
@@ -440,7 +448,7 @@ export function scaleReferenceItems(source: Estimate, input: HouseCalculatorInpu
     const pileRows = foundation === 'piles' ? unambiguousPileRows(source) : [];
     const needsPileCount = !geometry && hasPileFoundation(source);
     return source.items.flatMap((item, index) => {
-        if (item.isActualOnly) return [];
+        if (item.isActualOnly || isHouseFinancialItem(item)) return [];
         const rowType = foundationRowType(item);
         if (rowType && needsPileCount) return [];
         if (rowType && foundation === 'piles' && !pileRows.includes(item)) return [];

@@ -117,7 +117,7 @@ export interface HouseCalculationSnapshot {
     schemaVersion: 1;
     id: string;
     createdAt: string;
-    calculationRulesVersion: 1 | 2;
+    calculationRulesVersion: 1 | 2 | 3;
     scopeRulesVersion: 1 | 2;
     input: {
         area: number;
@@ -143,6 +143,8 @@ export interface HouseCalculationSnapshot {
         confidence: 'low' | 'medium' | 'high';
         sourceEstimateId: string;
         sourceEstimateNumber: string;
+        sourceEstimateVersion?: number;
+        sourceEstimateDate?: string;
         items: EstimateItem[];
         warnings: string[];
         scope: Array<{

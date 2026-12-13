@@ -8,7 +8,9 @@ import { CATALOG_CATEGORIES, getEstimateCategories, getSectionLabel, getSectionS
 import { IconAdd, IconCheck, IconChevronDown, IconChevronRight, IconClipboard, IconCopy, IconDoubleChevronDown, IconDoubleChevronUp, IconNote, IconRefresh, IconAlertTriangle, IconTrash } from '@devigner-ui/icons';
 import { ContextMenu, useContextMenu } from './ui/context-menu';
 import { generateEstimateWithAI, isAbortError } from '../services/openRouterService';
-import { buildEstimateDirtySignature, buildEstimateItemsSignature } from './estimateEditorSignature';
+import { aiRequestIssue, applyAIProposal, eligibleAIRows, prepareAIProposal, type AIProposal } from '../services/aiEstimateProposal';
+import { AIEstimatePreview } from './estimate-editor/AIEstimatePreview';
+import { buildEstimateDirtySignature } from './estimateEditorSignature';
 import VersionComparisonModal from './VersionComparisonModal';
 import CrewToolPlanPanel from './CrewToolPlanPanel';
 import AILoadingIndicator from './AILoadingIndicator';
@@ -20,7 +22,7 @@ import BoardMaterialSwitchModal from './BoardMaterialSwitchModal';
 import AddEstimateItemModal from './AddEstimateItemModal';
 import { aiAutocomplete, analyzeMissingItems, applySmartPackagingRules, sanitizeQuantities } from '../services/openRouterService';
 import { hasOpenRouterKey } from '../services/aiConfig';
-import { maybeRecordCorrectionFromSession } from '../services/aiLearning';
+import { maybeRecordCorrectionFromSession, type LearningContext } from '../services/aiLearning';
 import { useOptionalEstimateContext } from '../contexts/EstimateContext';
 import { useOptionalCatalogContext } from '../contexts/CatalogContext';
 import { useOptionalSubscriptionContext } from '../contexts/SubscriptionContext';
@@ -345,10 +347,14 @@ const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ r
     const generationAbortControllerRef = useRef<AbortController | null>(null);
     const generationRequestIdRef = useRef(0);
     const analysisAbortControllerRef = useRef<AbortController | null>(null);
-    const aiSessionRef = useRef<null | {
-        baselineItems: EstimateItem[];
+    const aiSessionRef = useRef<null | { baselineItems: EstimateItem[]; cacheKey?: string; context: LearningContext }>(null);
+    const [aiPreview, setAiPreview] = useState<null | {
+        proposal: AIProposal;
+        context: LearningContext;
         cacheKey?: string;
-        context: { accountId?: string; area: number; region?: string; buildingType?: string; projectTemplateId?: string; projectTemplateName?: string; scopeDescription?: string };
+        warnings: string[];
+        suggestions: string[];
+        requestId: number;
     }>(null);
 
     useEffect(() => {
@@ -947,31 +953,21 @@ const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ r
             alert('AI не настроен: укажите защищённый AI gateway или локальный ключ для разработки.');
             return;
         }
-        // Apply wizard overrides to the current estimate
-        const wizardArea = opts?.area ?? estimate.area;
-        const wizardBuildingType = opts?.buildingType ?? estimate.buildingType;
-
-        if (!wizardBuildingType || !wizardBuildingType.trim()) {
-            alert('Укажите тип строения перед AI-генерацией.');
+        const source = readDraft();
+        const wizardArea = opts?.area ?? source.area;
+        const wizardBuildingType = opts?.buildingType ?? source.buildingType;
+        const scopeDescription = (opts?.scopeDescription ?? aiGenDescription) || '';
+        const input = { area: wizardArea, buildingType: wizardBuildingType, selectedSections: opts?.selectedSections, scopeDescription };
+        const issue = aiRequestIssue(source, input);
+        if (issue) {
+            setAiWarnings([issue]);
             return;
         }
-        if (!wizardArea || wizardArea <= 0) {
-            alert('Укажите площадь перед AI-генерацией.');
-            return;
-        }
-        // Update estimate with wizard-provided area/buildingType
-        if (opts?.area || opts?.buildingType) {
-            setEstimate(prev => ({
-                ...prev,
-                ...(opts.area ? { area: opts.area } : {}),
-                ...(opts.buildingType ? { buildingType: opts.buildingType } : {}),
-            }));
-        }
+        setAiPreview(null);
         generationAbortControllerRef.current?.abort();
         const generationController = new AbortController();
         generationAbortControllerRef.current = generationController;
         const requestId = ++generationRequestIdRef.current;
-        const startingItemsSignature = buildEstimateItemsSignature(estimate.items);
         setIsLoading(true);
         setAiBusyMessage('Генерирую смету с помощью AI');
         setAiWarnings([]);
@@ -1009,21 +1005,12 @@ const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ r
             const baseArea = selectedTemplate?.baseArea || 0;
             const factor = baseArea > 0 && wizardArea > 0 ? (wizardArea / baseArea) : 1;
 
-            const baseItems: EstimateItem[] = templateItems.map(item => {
-                const quantity = Number(((item.quantity || 0) * factor).toFixed(2));
-                const price = item.price || 0;
-                return {
-                ...item,
-                id: `item-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-                quantity,
-                total: quantity * price,
-                };
-            });
+            const baseItems = eligibleAIRows(templateItems.map(item => {
+                const quantity = Number((item.quantity * factor).toFixed(2));
+                return { ...item, quantity, total: quantity * item.price };
+            }), input);
 
-            // AI дополняет базу (шаблон) и учитывает тип строения/шаблон
-            const scopeDescription = (opts?.scopeDescription ?? aiGenDescription) || '';
-
-            const { status, items: aiItems, suggestions, warnings, notInDbItems: generatedNotInDb, cacheKey } = await generateEstimateWithAI({
+            const result = await generateEstimateWithAI({
                 area: wizardArea,
                 region: genParams.region,
                 buildingType: wizardBuildingType,
@@ -1049,37 +1036,18 @@ const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ r
             ) {
                 return;
             }
-            if (buildEstimateItemsSignature(estimateRef.current.items) !== startingItemsSignature) {
-                setAiWarnings(['Смета была изменена во время генерации. Результат AI не применён; запустите генерацию ещё раз.']);
+            if (readDraft() !== source) {
+                setAiWarnings(['Смета была изменена во время генерации. Предложение не применено, запустите генерацию ещё раз.']);
                 return;
             }
-
-            const existingNames = new Set(baseItems.map(i => i.name.trim().toLowerCase()).filter(Boolean));
-            const merged = [...baseItems];
-            for (const it of aiItems) {
-                const key = (it.name || '').trim().toLowerCase();
-                if (!key) continue;
-                if (existingNames.has(key)) continue;
-                existingNames.add(key);
-                merged.push({
-                    ...it,
-                    id: `item-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-                    total: (it.quantity || 0) * (it.price || 0),
-                });
+            const { proposal, message } = prepareAIProposal(source, input, baseItems, result);
+            if (!proposal) {
+                setAiWarnings([...(result.warnings ?? []), message ?? 'Смета не изменена.']);
+                return;
             }
-
-            const total = calculateEstimateTotal(merged);
-            setEstimate(prev => ({
-                ...prev,
-                items: merged,
-                total,
-                selectedSections: opts?.selectedSections ?? prev.selectedSections,
-            }));
-
-            // Save baseline for learning on future user edits.
-            aiSessionRef.current = {
-                baselineItems: merged,
-                cacheKey,
+            setAiPreview({
+                proposal, requestId, cacheKey: result.cacheKey,
+                warnings: result.warnings ?? [], suggestions: result.suggestions ?? [],
                 context: {
                     accountId: subscriptionContext?.subscription?.user_id,
                     area: wizardArea,
@@ -1089,28 +1057,7 @@ const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ r
                     projectTemplateName: selectedTemplate?.name,
                     scopeDescription,
                 },
-            };
-
-            if (suggestions && suggestions.length > 0) setAiTextSuggestions(suggestions);
-            if (warnings && warnings.length > 0) setAiWarnings(warnings);
-
-            // Warn user if AI generated 0 items
-            if (status === 'needs_clarification') {
-                setAiWarnings(prev => [...prev, 'AI остановил генерацию: сначала уточните противоречивые условия задания.']);
-            } else if (status === 'unavailable' && aiItems.length === 0 && baseItems.length === 0) {
-                setAiWarnings(prev => [...prev, 'AI не смог сгенерировать позиции сметы. Попробуйте изменить параметры (тип объекта, площадь, описание) или добавить больше материалов/работ в справочники.']);
-            }
-
-            // Show "Not in DB" items if any after generation
-            if (generatedNotInDb && generatedNotInDb.length > 0) {
-                setAiNotInDbItems(generatedNotInDb);
-                setAiAddedToCatalogNames(new Set());
-                // Also open the analysis modal to show the "Not in DB" tab
-                setAiAnalysisOpen(true);
-                setAiAnalysisMissing([]);
-                setAiAnalysisOptional([]);
-                setAiAnalysisReasoning([`AI-генерация завершена. ${generatedNotInDb.length} позиций не найдено в справочниках.`]);
-            }
+            });
         } catch (error) {
             if (isAbortError(error)) {
                 return;
@@ -1120,11 +1067,35 @@ const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ r
         } finally {
             if (generationAbortControllerRef.current === generationController) {
                 generationAbortControllerRef.current = null;
+                setAiBusyMessage(null);
+                setIsLoading(false);
             }
-            setAiBusyMessage(null);
-            setIsLoading(false);
         }
-    }, [genParams, templatesValue, visibleEstimatesValue, materialsValue, worksValue, estimate.buildingType, estimate.area, estimate.items, aiGenDescription, aiAccessValue, subscriptionContext?.subscription?.user_id, setEstimate]);
+    }, [genParams, templatesValue, visibleEstimatesValue, materialsValue, worksValue, readDraft, aiGenDescription, aiAccessValue, subscriptionContext?.subscription?.user_id]);
+
+    const handleApplyProposal = () => {
+        if (!aiPreview) return;
+        const { proposal, requestId, context, cacheKey, warnings, suggestions } = aiPreview;
+        const { missing } = proposal;
+        const next = applyAIProposal(readDraft(), proposal);
+        setAiPreview(null);
+        if (!next || requestId !== generationRequestIdRef.current) {
+            setAiWarnings(['Смета изменилась. Подготовьте новое предложение.']);
+            return;
+        }
+        setEstimate(next);
+        aiSessionRef.current = { baselineItems: next.items, context, cacheKey };
+        setAiTextSuggestions(suggestions);
+        setAiWarnings(warnings);
+        setAiNotInDbItems(missing);
+        setAiAddedToCatalogNames(new Set());
+        if (missing.length > 0) {
+            setAiAnalysisOpen(true);
+            setAiAnalysisMissing([]);
+            setAiAnalysisOptional([]);
+            setAiAnalysisReasoning([`Нет в справочниках: ${missing.length}. Проверьте цены до отправки сметы.`]);
+        }
+    };
 
     const handleAnalyzeEstimate = useCallback(async () => {
 
@@ -1457,9 +1428,9 @@ const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ r
     useEffect(() => {
         if (aiGenerationRequest === lastAiGenerationRequestRef.current) return;
         lastAiGenerationRequestRef.current = aiGenerationRequest;
-        if (isLoading) return;
+        if (isLoading || aiPreview) return;
         handleAiGenerateClick();
-    }, [aiGenerationRequest, handleAiGenerateClick, isLoading]);
+    }, [aiGenerationRequest, handleAiGenerateClick, isLoading, aiPreview]);
 
     const hasValidationIssues = Boolean(validationResultValue && validationResultValue.issues.length > 0);
     const getFieldClass = (itemId: string, field: 'name' | 'quantity' | 'price', base: string) => {
@@ -2407,6 +2378,16 @@ const EstimateEditor: React.FC<{ ref?: React.Ref<EstimateEditorHandle> }> = ({ r
                 onUpdateMaterial={catalogContext?.onUpdateMaterial}
             />
 
+            {aiPreview && (
+                <AIEstimatePreview
+                    proposal={aiPreview.proposal}
+                    requestedType={aiPreview.context.buildingType}
+                    templateName={aiPreview.context.projectTemplateName}
+                    warnings={aiPreview.warnings}
+                    onCancel={() => setAiPreview(null)}
+                    onApply={handleApplyProposal}
+                />
+            )}
             <AIGenerationModal
                 isOpen={aiGenModalOpen}
                 initialValue={aiGenDescription}

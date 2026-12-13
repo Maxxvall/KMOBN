@@ -5,6 +5,7 @@ import {
     HouseCalculatorInput,
     HouseCalculatorResult,
     HOUSE_ADDITION_OPTIONS,
+    HOUSE_FINANCE_NOTE,
     HOUSE_TIER_CONFIG,
     HouseAdditionType,
     HouseTier,
@@ -355,7 +356,7 @@ const HouseCalculator: React.FC<HouseCalculatorProps> = ({ estimates, materials,
                 total: value,
                 category: EstimateCategory.GENERAL,
                 subgroup: EstimateSubgroup.WORKS,
-                note: 'Финансовая строка предварительного расчёта дома',
+                note: HOUSE_FINANCE_NOTE,
             }));
         const preDiscountItems = [...result.items, ...financialItems];
         const preDiscountTotal = preDiscountItems.reduce((sum, item) => sum + item.total, 0);
@@ -379,7 +380,7 @@ const HouseCalculator: React.FC<HouseCalculatorProps> = ({ estimates, materials,
             total: result.financials.tax,
             category: EstimateCategory.GENERAL,
             subgroup: EstimateSubgroup.WORKS,
-            note: 'Финансовая строка предварительного расчёта дома',
+            note: HOUSE_FINANCE_NOTE,
         }] : [];
         onCreateEstimate({
             id: `house-${timestamp}`,

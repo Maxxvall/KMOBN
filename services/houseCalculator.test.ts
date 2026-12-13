@@ -553,6 +553,51 @@ describe('house geometry in a priced estimate', () => {
 });
 
 describe('houseCalculator financials and failures', () => {
+    it('does not apply generated fees again when a prior house draft is selected as the reference', () => {
+        const frame = item({ name: 'Каркас', price: 100_000, total: 100_000 });
+        const fees = ['Накладные расходы', 'Наценка компании', 'Резерв на отклонения', 'Налог'].map((name, index) => item({
+            id: 'house-finance-1728219988-' + index, name, unit: 'комплект',
+            price: 37_300, total: 37_300, category: EstimateCategory.GENERAL,
+            subgroup: EstimateSubgroup.WORKS, note: 'Финансовая строка предварительного расчёта дома',
+        }));
+        for (const previousCharges of [[fees[1]], fees]) {
+            const reference = estimate({ items: [frame, ...previousCharges] });
+            const result = calculateHouseEstimate(input({
+                estimates: [reference], doors: 3, glazingArea: 10, rates: { ...input().rates, marginPercent: 10 },
+            }));
+            expect(result.base).toBe(410_300);
+            expect(result.financials.margin).toBe(37_300);
+            expect(result.items).toHaveLength(6);
+            expect(reference.items).toEqual([frame, ...previousCharges]);
+        }
+    });
+
+    it('keeps a repurposed fee id as an ordinary line when the estimator replaced its contents', () => {
+        const frame = item({ name: 'Каркас', price: 100_000, total: 100_000 });
+        const carpenter = item({
+            id: 'house-finance-1728219988-0', name: 'Работы плотника', unit: 'час', quantity: 10,
+            price: 1500, total: 15_000, category: EstimateCategory.GENERAL, subgroup: EstimateSubgroup.WORKS,
+        });
+        for (const note of ['', 'Финансовая строка предварительного расчёта дома']) {
+            const result = calculateHouseEstimate(input({
+                estimates: [estimate({ items: [frame, { ...carpenter, note }] })],
+                doors: 3, glazingArea: 10, rates: { ...input().rates, marginPercent: 10 },
+            }));
+            expect(result.base).toBe(426_800);
+            expect(result.items.find(row => row.name === carpenter.name)?.total).toBe(15_000);
+        }
+    });
+
+    it('keeps manually entered rows and skips generated fees after copying rows to a new id', () => {
+        const manual = item({ id: 'manual', name: 'Накладные расходы', price: 1200, total: 1200 });
+        const copied = item({ id: 'copy', name: 'Наценка компании', category: EstimateCategory.GENERAL,
+            subgroup: EstimateSubgroup.WORKS, note: 'Финансовая строка предварительного расчёта дома. Скидка распределена по строкам предварительного расчёта' });
+        const result = calculateHouseEstimate(input({ estimates: [estimate({ items: [manual, copied] })], package: 'box' }));
+        expect(result.base).toBe(1200);
+        expect(result.items.map(row => row.name)).toEqual([manual.name]);
+        expect(() => calculateHouseEstimate(input({ estimates: [estimate({ items: [copied] })] }))).toThrow();
+    });
+
     it('separates direct costs and applies overhead, margin, reserve, discount, and tax', () => {
         const source = estimate({
             items: [

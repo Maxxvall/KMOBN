@@ -45,10 +45,11 @@ describe('house calculation snapshot', () => {
 
         expect(snapshot).toMatchObject({
             schemaVersion: 1,
-            calculationRulesVersion: 2,
+            calculationRulesVersion: 3,
             scopeRulesVersion: 2,
             input: { area: 80, package: 'box' },
-            result: { sourceEstimateId: 'source', sourceEstimateNumber: 'SRC-1', base: result.base },
+            result: { sourceEstimateId: 'source', sourceEstimateNumber: 'SRC-1', base: result.base,
+                sourceEstimateVersion: 1, sourceEstimateDate: '2026-09-01' },
         });
         expect(snapshot.result.items[0]).not.toHaveProperty('actual');
 

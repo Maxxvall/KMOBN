@@ -403,7 +403,7 @@ const AIGenerationModal = ({
   const renderStep1 = () => (
     <div className="space-y-4">
       <div className="text-sm text-text-secondary">
-        Выберите тип объекта. AI проанализирует вашу историю смет и справочники, чтобы сгенерировать полную смету.
+        Выберите тип объекта. ИИ подготовит список позиций для проверки. Уже внесённые строки останутся без изменений.
       </div>
 
       {/* History stats badge */}
@@ -567,7 +567,7 @@ const AIGenerationModal = ({
         </button>
         <button
           onClick={() => setStep(3)}
-          disabled={area <= 0 || !buildingType.trim()}
+          disabled={area <= 0 || !buildingType.trim() || !selectedSections.length}
           className="bg-primary hover:bg-primary-hover text-white font-bold py-2 px-6 rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
         >
           Далее <IconArrowRight aria-hidden="true" className="inline size-4 align-middle" />
@@ -677,7 +677,7 @@ const AIGenerationModal = ({
           onClick={handleConfirm}
           className="bg-primary hover:bg-primary-hover text-white font-bold py-2.5 px-8 rounded-md transition-colors text-base"
         >
-          <IconRobot aria-hidden="true" className="inline size-4 align-middle" /> Сгенерировать смету
+          <IconRobot aria-hidden="true" className="inline size-4 align-middle" /> Подготовить предложение
         </button>
       </div>
     </div>
