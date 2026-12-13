@@ -1,6 +1,5 @@
-import { EstimateCategory, type EstimateItem } from '../types';
+import { EstimateCategory, EstimateSubgroup, normalizeRussianLower, type EstimateItem } from '../types';
 import type { RoofShape } from './houseCalculator';
-import { normalizeRussianLower } from './houseScope';
 import { roundMoney } from './estimateActuals';
 
 export type HouseFoundationGeometry =
@@ -86,7 +85,7 @@ export function calculateHouseGeometry(input: HouseGeometryInput): HouseGeometry
         foundationLength = externalPerimeter + input.foundation.internalLength;
         foundationConcreteVolume = foundationLength * input.foundation.width * input.foundation.depth;
     } else {
-        if (!Number.isInteger(input.foundation.count) || input.foundation.count < 1) throw new Error('Количество свай должно быть положительным целым числом.');
+        if (!Number.isSafeInteger(input.foundation.count) || input.foundation.count < 1) throw new Error('Укажите количество свай по проекту: нужно целое число больше нуля.');
         foundationPileCount = input.foundation.count;
     }
 
@@ -112,11 +111,47 @@ const isSquareUnit = (unit: string): boolean => ['м²', 'м2', 'кв.м', 'кв
 const isCubicUnit = (unit: string): boolean => ['м³', 'м3', 'куб.м', 'куб.м.'].includes(normalizedUnit(unit));
 const isLinearUnit = (unit: string): boolean => ['м', 'м.п', 'м.п.', 'п.м', 'п.м.', 'пог.м', 'пог.м.'].includes(normalizedUnit(unit));
 const isPieceUnit = (unit: string): boolean => ['шт', 'шт.', 'штука', 'штук'].includes(normalizedUnit(unit));
-const normalizeText = (item: EstimateItem): string => normalizeRussianLower(`${item.name} ${item.note || ''}`);
+
+// Каталог объединяет кровлю с потолком, ростверк с полами. Сначала определяем
+// поверхность по названию, не по разделу и не по примечанию прошлого расчёта.
+export const isHorizontalSurface = (name: string): boolean =>
+    /(?:^|[^а-я])(?:пол(?:а|у|ы|ов|ах|ом)?|потол(?:ок|к[а-я]*)|перекрыти[а-я]*)(?![а-я])/.test(normalizeRussianLower(name));
+
+export function foundationRowType(item: EstimateItem): HouseFoundationGeometry['type'] | 'generic' | null {
+    const name = normalizeRussianLower(item.name);
+    if (/(?:^|[^а-я])сва(?:я|ю|и|й(?:н[а-я]*)?|ями?|ях)(?![а-я])/.test(name)) return 'piles';
+    const concrete = /бетон|заливк/.test(name);
+    // У старых смет назначение бетона из «Общей» бывает только в примечании.
+    // Упоминание фундамента в произвольном комментарии само по себе не основание.
+    const forFoundation = concrete && /^(?:для\s+|на\s+)?фундамент(?:а|ную плиту)?(?![а-я])/.test(normalizeRussianLower(item.note || '').trim());
+    const foundation = item.category === EstimateCategory.FOUNDATION || name.includes('фундамент') || forFoundation;
+    if (!foundation && !concrete) return null;
+    if (/(?:^|[^а-я])плит(?:а|у|ы|е|ой|н[а-я]*)?(?![а-я])/.test(name)) return 'slab';
+    if (/(?:^|[^а-я])лент(?:а|у|ы|е|ой|очн[а-я]*)?(?![а-я])/.test(name)) return 'strip';
+    return foundation ? 'generic' : null;
+}
+
+// Не делим цену за комплект на количество свай и не принимаем аксессуары
+// или ставки из факта за цену самой сваи либо её установки.
+export function isPricedPileRow(item: EstimateItem): boolean {
+    if (foundationRowType(item) !== 'piles' || item.isActualOnly || !isPieceUnit(item.unit)) return false;
+    if (![item.price, item.quantity, item.total].every(finitePositive)) return false;
+    const name = normalizeRussianLower(item.name).trim();
+    const installation = /^(?:монтаж|установка|закручивание|завинчивание|вкручивание|погружение|забивка)\s+/;
+    const product = name.replace(installation, '').replace(/^(?:(?:винтов|забивн|буронабивн|железобетонн|стальн|оцинкованн)[а-я]*\s+|жб\s+)+/, '');
+    if (item.subgroup === EstimateSubgroup.WORKS) {
+        return installation.test(name) && /^сва(?:й|и)(?![а-я])/.test(product);
+    }
+    if (item.subgroup !== EstimateSubgroup.MATERIALS || installation.test(name) || !/^сва(?:я|и)(?![а-я])/.test(product)) return false;
+    const description = (name + ' ' + normalizeRussianLower(item.note || ''))
+        .replace(/(?:^|[^а-я])без\s+(?:монтажа|установки)(?![а-я])/g, ' ');
+    return !/монтаж|установк|закручив|завинчив|вкручив|погружени|забивк/.test(description);
+}
 
 export function resolveHouseGeometryQuantity(item: EstimateItem, geometry: HouseGeometryResult): HouseGeometryQuantity | null {
-    const text = normalizeText(item);
-    if (isCubicUnit(item.unit) && (item.category === EstimateCategory.FOUNDATION || text.includes('фундамент')) && geometry.foundationConcreteVolume !== null) {
+    const text = normalizeRussianLower(item.name);
+    const foundation = foundationRowType(item);
+    if (isCubicUnit(item.unit) && foundation && /бетон|заливк/.test(text) && geometry.foundationConcreteVolume !== null) {
         return { quantity: geometry.foundationConcreteVolume, basis: 'объём бетона фундамента' };
     }
     if (isSquareUnit(item.unit) && item.category === EstimateCategory.FOUNDATION) {
@@ -125,10 +160,13 @@ export function resolveHouseGeometryQuantity(item: EstimateItem, geometry: House
     if (isLinearUnit(item.unit) && (item.category === EstimateCategory.FOUNDATION || text.includes('фундамент')) && geometry.foundationLength !== null) {
         return { quantity: geometry.foundationLength, basis: 'длина фундаментной ленты' };
     }
-    if (isPieceUnit(item.unit) && (text.includes('сва') || text.includes('винтов')) && geometry.foundationPileCount !== null) {
+    if (geometry.foundationPileCount !== null && isPricedPileRow(item)) {
         return { quantity: geometry.foundationPileCount, basis: 'количество свай' };
     }
-    if (isSquareUnit(item.unit) && (item.category === EstimateCategory.ROOF || text.includes('кровл') || text.includes('кры') || text.includes('стропил')) && geometry.roofArea !== null) {
+    if (isSquareUnit(item.unit) && isHorizontalSurface(item.name)) {
+        return { quantity: geometry.totalFloorArea, basis: 'суммарная площадь этажей' };
+    }
+    if (isSquareUnit(item.unit) && (item.category === EstimateCategory.ROOF || text.includes('кровл') || text.includes('крыш') || text.includes('стропил')) && geometry.roofArea !== null) {
         return { quantity: geometry.roofArea, basis: 'площадь кровли с учётом уклона и свесов' };
     }
     if (isSquareUnit(item.unit) && (text.includes('перегород') || text.includes('внутренн') && text.includes('стен'))) {
@@ -139,9 +177,6 @@ export function resolveHouseGeometryQuantity(item: EstimateItem, geometry: House
     }
     if (isLinearUnit(item.unit) && (text.includes('стен') || text.includes('обвяз') || text.includes('периметр'))) {
         return { quantity: geometry.externalPerimeter, basis: 'наружный периметр дома' };
-    }
-    if (isSquareUnit(item.unit) && (text.includes('пол') || text.includes('перекрыт') || text.includes('потол'))) {
-        return { quantity: geometry.totalFloorArea, basis: 'суммарная площадь этажей' };
     }
     return null;
 }

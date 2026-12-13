@@ -117,8 +117,8 @@ export interface HouseCalculationSnapshot {
     schemaVersion: 1;
     id: string;
     createdAt: string;
-    calculationRulesVersion: 1;
-    scopeRulesVersion: 1;
+    calculationRulesVersion: 1 | 2;
+    scopeRulesVersion: 1 | 2;
     input: {
         area: number;
         floors: number;

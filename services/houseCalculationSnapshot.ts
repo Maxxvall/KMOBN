@@ -12,8 +12,8 @@ export function createHouseCalculationSnapshot(
         schemaVersion: 1,
         id,
         createdAt,
-        calculationRulesVersion: 1,
-        scopeRulesVersion: 1,
+        calculationRulesVersion: 2,
+        scopeRulesVersion: 2,
         input: {
             area: input.area,
             floors: input.floors,

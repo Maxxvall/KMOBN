@@ -1,5 +1,6 @@
 import { EstimateCategory, EstimateItem, EstimateSubgroup, normalizeRussianLower } from '../types';
 import type { HousePackage } from './houseCalculator';
+import { foundationRowType, isHorizontalSurface } from './houseGeometry';
 
 export type HouseScopeStatus = 'included' | 'partial' | 'needs-clarification' | 'not-included';
 
@@ -63,8 +64,6 @@ const requiredByPackage: Record<HousePackage, HouseScopeId[]> = {
 export const getRequiredHouseScopeIds = (housePackage: HousePackage): HouseScopeId[] => [...requiredByPackage[housePackage]];
 
 const allScopeIds = Object.keys(labels) as HouseScopeId[];
-// Shared house-domain text rule lives in types.ts; re-exported here for
-// house-domain consumers (houseGeometry imports it from this module).
 export { normalizeRussianLower };
 const normalize = normalizeRussianLower;
 const hasAny = (value: string, fragments: string[]): boolean => fragments.some(fragment => value.includes(fragment));
@@ -73,8 +72,9 @@ export const detectHouseScopeId = (item: EstimateItem): HouseScopeId | null => {
     const text = normalize(`${item.name} ${item.note || ''}`);
     if (item.category === EstimateCategory.LOGISTICS || item.subgroup === EstimateSubgroup.DELIVERY) return null;
     if (hasAny(text, ['террас', 'веранд', 'крыльц', 'бесед', 'балкон', 'навес', 'гараж'])) return null;
-    if (item.category === EstimateCategory.FOUNDATION) return 'foundation';
-    if (item.category === EstimateCategory.ROOF || hasAny(text, ['кровл', 'стропил', 'конек', 'свес'])) return 'roof';
+    if (foundationRowType(item)) return 'foundation';
+    const horizontal = isHorizontalSurface(item.name);
+    if (!horizontal && (item.category === EstimateCategory.ROOF || hasAny(text, ['кровл', 'стропил', 'конек', 'свес']))) return 'roof';
     if (item.category === EstimateCategory.WINDOWS || hasAny(text, ['окн', 'остеклен', 'двер'])) return 'openings';
     if (item.category === EstimateCategory.ELECTRICAL || hasAny(text, ['электр', 'розетк', 'выключател'])) return 'electrical';
     if (hasAny(text, ['отоплен', 'котельн', 'радиатор', 'теплый пол'])) return 'heating';
@@ -84,7 +84,7 @@ export const detectHouseScopeId = (item: EstimateItem): HouseScopeId | null => {
     if (hasAny(text, ['гипсокарт', 'гкл', 'предчист', 'черновая отделка', 'шпаклев', 'стяжк'])) return 'rough-finish';
     if (hasAny(text, ['чистовая', 'покраск', 'ламинат', 'плитк', 'обои', 'линолеум'])) return 'finish';
     if (hasAny(text, ['утепл', 'пароизоляц', 'ветрозащит', 'мембран', 'герметизац'])) return 'insulation';
-    if (item.category === EstimateCategory.WALLS || item.category === EstimateCategory.GRILLAGE) return 'structure';
+    if (horizontal || item.category === EstimateCategory.WALLS || item.category === EstimateCategory.GRILLAGE) return 'structure';
     return null;
 };
 

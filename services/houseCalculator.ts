@@ -13,8 +13,11 @@ import { roundMoney } from './estimateActuals';
 import { detectHouseScopeId, evaluateHouseScope, getRequiredHouseScopeIds, HouseScopeCheck } from './houseScope';
 import {
     calculateHouseGeometry,
+    foundationRowType,
     HouseGeometryInput,
     HouseGeometryResult,
+    isHorizontalSurface,
+    isPricedPileRow,
     resolveHouseGeometryQuantity,
 } from './houseGeometry';
 
@@ -112,6 +115,7 @@ export interface HouseCalculatorResult {
     sections: HouseCalculatorSection[];
     items: EstimateItem[];
     warnings: string[];
+    foundationNotice?: string;
     sourceEstimate: Estimate;
     rates: HouseFinancialRates;
     financials: HouseFinancialBreakdown;
@@ -310,7 +314,7 @@ const itemKind = (item: EstimateItem): ItemKind => {
     if (hasAny(text, ['чистовая', 'покраск', 'ламинат', 'плитк', 'обои', 'линолеум'])) return 'finish';
     if (item.category === EstimateCategory.WINDOWS
         || hasAny(text, ['окн', 'двер', 'утепл', 'пароизоляц', 'ветрозащит', 'мембран', 'герметизац'])) return 'warm-shell';
-    if (item.category === EstimateCategory.ROOF || hasAny(text, ['кровл', 'кры', 'стропил'])) return 'roof';
+    if (!isHorizontalSurface(item.name) && (item.category === EstimateCategory.ROOF || hasAny(text, ['кровл', 'крыш', 'стропил']))) return 'roof';
     return 'structure';
 };
 
@@ -414,13 +418,34 @@ const doorItems = (quantity: number): EstimateItem[] => [
     ] : []),
 ];
 
+const hasPileFoundation = (source: Estimate): boolean => source.items.some(item =>
+    !item.isActualOnly && foundationRowType(item) === 'piles' && detectHouseScopeId(item) === 'foundation');
+
+// Не умножаем весь проектный счётчик на несколько разных типов свай.
+// Если в одной смете две ставки одного вида, требуется выбор сметчика.
+const unambiguousPileRows = (source: Estimate): EstimateItem[] => {
+    const rows = source.items.filter(item => isPricedPileRow(item) && detectHouseScopeId(item) === 'foundation');
+    return [EstimateSubgroup.MATERIALS, EstimateSubgroup.WORKS].flatMap(subgroup => {
+        const rates = rows.filter(item => item.subgroup === subgroup);
+        return rates.length === 1 ? rates : [];
+    });
+};
+
 export function scaleReferenceItems(source: Estimate, input: HouseCalculatorInput): EstimateItem[] {
     const sourceArea = source.area > 0 ? source.area : input.area;
     const areaFactor = input.area / sourceArea;
     const floorFactor = Math.max(1, input.floors);
     const geometry = input.geometry ? calculateHouseGeometry(input.geometry) : null;
+    const foundation = input.geometry?.foundation.type;
+    const pileRows = foundation === 'piles' ? unambiguousPileRows(source) : [];
+    const needsPileCount = !geometry && hasPileFoundation(source);
     return source.items.flatMap((item, index) => {
         if (item.isActualOnly) return [];
+        const rowType = foundationRowType(item);
+        if (rowType && needsPileCount) return [];
+        if (rowType && foundation === 'piles' && !pileRows.includes(item)) return [];
+        if (rowType === 'piles' && !foundation) return [];
+        if (foundation && rowType && rowType !== 'generic' && rowType !== foundation) return [];
         const kind = itemKind(item);
         if (!packageAllows(kind, input.package)) return [];
         if (kind === 'addition') {
@@ -505,10 +530,14 @@ const scalePackageScope = (primary: Estimate, history: Estimate[], input: HouseC
 
     for (const scopeId of getRequiredHouseScopeIds(input.package)) {
         if (items.some(item => detectHouseScopeId(item) === scopeId)) continue;
-        const source = history
+        if (scopeId === 'foundation' && !input.geometry && hasPileFoundation(primary)) continue;
+        const candidates = history
             .filter(candidate => candidate.id !== primary.id && candidate.items.some(item => detectHouseScopeId(item) === scopeId))
             .sort((left, right) => statusPriority[left.status] - statusPriority[right.status]
-                || Math.abs(left.area - input.area) - Math.abs(right.area - input.area))[0];
+                || Math.abs(left.area - input.area) - Math.abs(right.area - input.area));
+        const source = scopeId === 'foundation' && input.geometry?.foundation.type === 'piles'
+            ? candidates.find(candidate => unambiguousPileRows(candidate).length > 0)
+            : candidates[0];
         if (!source) continue;
         const scopeItems = scaleReferenceItems(source, input)
             .filter(item => detectHouseScopeId(item) === scopeId)
@@ -595,6 +624,19 @@ export function calculateHouseEstimate(input: HouseCalculatorInput): HouseCalcul
             warnings.push(`Площадь по геометрии ${geometry.totalFloorArea} м² отличается от площади расчёта ${input.area} м².`);
         }
     }
+    let foundationNotice: string | undefined;
+    if (!geometry && hasPileFoundation(source)) {
+        foundationNotice = 'Фундамент не учтён. Перейдите к расчёту по геометрии и укажите количество свай по проекту.';
+    } else if (geometry?.foundationPileCount != null) {
+        const rows = items.filter(item => detectHouseScopeId(item) === 'foundation');
+        const missing = [];
+        if (!rows.some(item => item.subgroup === EstimateSubgroup.MATERIALS)) missing.push('сваи');
+        if (!rows.some(item => item.subgroup === EstimateSubgroup.WORKS)) missing.push('монтаж свай');
+        if (missing.length) {
+            foundationNotice = `Нет однозначных расценок за штуку: ${missing.join(', ')}. Проверьте типовые проекты. Эти позиции не включены в сумму.`;
+        }
+    }
+    if (foundationNotice) warnings.push(foundationNotice);
     for (const addition of input.additions || []) {
         if (!items.some(item => additionType(item) === addition)) {
             const label = HOUSE_ADDITION_OPTIONS.find(option => option.value === addition)?.label || addition;
@@ -651,7 +693,7 @@ export function calculateHouseEstimate(input: HouseCalculatorInput): HouseCalcul
                     ? 'Явный подтверждённый эталон Наталья_Дубровка, 79 м².'
                     : 'Ближайший по площади типовой проект.',
         },
-        sections, items, warnings, sourceEstimate: source, rates: { ...input.rates }, financials,
+        sections, items, warnings, foundationNotice, sourceEstimate: source, rates: { ...input.rates }, financials,
         scope,
         geometry,
     };

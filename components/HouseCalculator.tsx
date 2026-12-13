@@ -92,7 +92,7 @@ const HouseCalculator: React.FC<HouseCalculatorProps> = ({ estimates, materials,
     const [stripWidth, setStripWidth] = useState(0.4);
     const [stripDepth, setStripDepth] = useState(0.8);
     const [stripInternalLength, setStripInternalLength] = useState(0);
-    const [pileCount, setPileCount] = useState(20);
+    const [pileCount, setPileCount] = useState('');
     const [crewSize, setCrewSize] = useState(4);
     const [glazingArea, setGlazingArea] = useState(10);
     const [interiorDoors, setInteriorDoors] = useState(3);
@@ -124,7 +124,7 @@ const HouseCalculator: React.FC<HouseCalculatorProps> = ({ estimates, materials,
             ? { type: 'slab', thickness: slabThickness }
             : foundationType === 'strip'
                 ? { type: 'strip', width: stripWidth, depth: stripDepth, internalLength: stripInternalLength }
-                : { type: 'piles', count: pileCount };
+                : { type: 'piles', count: Number(pileCount) };
         return {
             length: houseLength,
             width: houseWidth,
@@ -410,6 +410,9 @@ const HouseCalculator: React.FC<HouseCalculatorProps> = ({ estimates, materials,
 
     const confidence = result?.confidence === 'high' ? 'Высокая' : result?.confidence === 'medium' ? 'Средняя' : 'Низкая';
     const incompleteScope = result?.scope?.some(item => item.required && item.status !== 'included') ?? false;
+    const requestedPiles = geometryInput?.foundation.type === 'piles' ? geometryInput.foundation.count : null;
+    const invalidPileCount = requestedPiles !== null && (!Number.isSafeInteger(requestedPiles) || requestedPiles < 1);
+    const pendingPileChange = result && (result.geometry?.foundationPileCount ?? null) !== requestedPiles;
 
     return (
         <section className="mx-auto w-full max-w-[1500px] px-3 py-4 sm:px-5 lg:px-8 lg:py-7">
@@ -453,7 +456,13 @@ const HouseCalculator: React.FC<HouseCalculatorProps> = ({ estimates, materials,
                                 </div>
                                 {foundationType === 'slab' && <label className="text-sm text-text-secondary">Толщина плиты<span className="relative mt-2 block"><input type="number" min={0.1} step={0.05} value={slabThickness} onChange={event => setSlabThickness(Math.max(0.1, Number(event.target.value) || 0.1))} className={`${inputClass} pr-8`} /><span className="pointer-events-none absolute right-3 top-3">м</span></span></label>}
                                 {foundationType === 'strip' && <><label className="text-sm text-text-secondary">Ширина ленты<span className="relative mt-2 block"><input type="number" min={0.1} step={0.05} value={stripWidth} onChange={event => setStripWidth(Math.max(0.1, Number(event.target.value) || 0.1))} className={`${inputClass} pr-8`} /><span className="pointer-events-none absolute right-3 top-3">м</span></span></label><label className="text-sm text-text-secondary">Глубина ленты<span className="relative mt-2 block"><input type="number" min={0.1} step={0.1} value={stripDepth} onChange={event => setStripDepth(Math.max(0.1, Number(event.target.value) || 0.1))} className={`${inputClass} pr-8`} /><span className="pointer-events-none absolute right-3 top-3">м</span></span></label><label className="text-sm text-text-secondary">Внутренняя лента<span className="relative mt-2 block"><input type="number" min={0} step={0.1} value={stripInternalLength} onChange={event => setStripInternalLength(Math.max(0, Number(event.target.value) || 0))} className={`${inputClass} pr-8`} /><span className="pointer-events-none absolute right-3 top-3">м</span></span></label></>}
-                                {foundationType === 'piles' && <label className="text-sm text-text-secondary">Количество свай<span className="relative mt-2 block"><input type="number" min={1} step={1} value={pileCount} onChange={event => setPileCount(Math.max(1, Math.round(Number(event.target.value) || 1)))} className={`${inputClass} pr-10`} /><span className="pointer-events-none absolute right-3 top-3">шт</span></span></label>}
+                                {foundationType === 'piles' && <label className="text-sm text-text-secondary">Количество свай по проекту
+                                    <span className="relative mt-2 block">
+                                        <input type="number" min={1} step={1} required value={pileCount} aria-invalid={invalidPileCount}
+                                            onChange={event => setPileCount(event.target.value)} className={`${inputClass} pr-10`} />
+                                        <span className="pointer-events-none absolute right-3 top-3">шт</span>
+                                    </span>
+                                </label>}
                             </div>}
                             <div>
                                 <span className="mb-2 block text-sm font-medium text-text-secondary">Этажность</span>
@@ -507,7 +516,7 @@ const HouseCalculator: React.FC<HouseCalculatorProps> = ({ estimates, materials,
                         <p className="pb-4 text-xs leading-5 text-text-secondary">По умолчанию дополнительные ставки равны нулю: эталонная смета уже содержит клиентские цены. Заполняйте их только когда требуется начислить расходы поверх исторической стоимости.</p>
                     </details>
 
-                    <button type="button" onClick={() => void runRequestedCalculation()} disabled={isCalculating} className={`min-h-[52px] w-full rounded-lg bg-primary px-5 font-bold text-white shadow-lg shadow-red-950/20 transition hover:bg-primary-hover disabled:cursor-wait disabled:opacity-60 ${buttonFocus}`}>
+                    <button type="button" onClick={() => void runRequestedCalculation()} disabled={isCalculating || invalidPileCount} className={`min-h-[52px] w-full rounded-lg bg-primary px-5 font-bold text-white shadow-lg shadow-red-950/20 transition hover:bg-primary-hover disabled:opacity-60 ${buttonFocus}`}>
                         {isCalculating ? 'Рассчитываем…' : 'Рассчитать стоимость'}
                     </button>
                 </div>
@@ -516,14 +525,16 @@ const HouseCalculator: React.FC<HouseCalculatorProps> = ({ estimates, materials,
                     <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-2xl">
                         <div className="border-b border-border p-5 sm:p-6">
                             <p className="text-xs font-bold uppercase tracking-wider text-text-secondary">{incompleteScope ? 'Стоимость учтённого состава' : 'Предварительная стоимость'}</p>
-                            {isCalculating ? <div aria-label="Расчёт выполняется" className="mt-4 space-y-3 animate-pulse"><div className="h-9 w-3/4 rounded bg-border" /><div className="h-5 w-full rounded bg-border/70" /></div> : error ? <div role="alert" className="mt-4 rounded-lg border border-red-500/40 bg-red-950/30 p-4 text-sm leading-6 text-red-200"><strong className="block text-red-100">Расчёт пока недоступен</strong>{error}</div> : result ? <>
+                            {isCalculating || pendingPileChange ? <div aria-label="Расчёт выполняется" className="mt-4 space-y-3 animate-pulse"><div className="h-9 w-3/4 rounded bg-border" /><div className="h-5 w-full rounded bg-border/70" /></div> : error ? <div role="alert" className="mt-4 rounded-lg border border-red-500/40 bg-red-950/30 p-4 text-sm leading-6 text-red-200"><strong className="block text-red-100">Расчёт пока недоступен</strong>{error}</div> : result ? <>
                                 <p className="mt-3 text-3xl font-bold tracking-tight text-white sm:text-4xl">{money(result.base)}</p>
+                                {result.foundationNotice && <p role="status" className="mt-2 text-sm text-amber-200">{result.foundationNotice}</p>}
+                                {requestedPiles !== null && <p className="mt-2 text-xs text-text-secondary">Для свай учитываем только поштучные расценки на сваи и монтаж. Оголовки и дополнительные работы проверьте отдельно.</p>}
                                 <p className="mt-2 text-sm text-text-secondary">Диапазон: <span className="font-semibold text-text-primary">{money(result.low)} — {money(result.high)}</span></p>
                                 <div className="mt-4 flex flex-wrap gap-2 text-xs"><span className={`rounded-full px-2.5 py-1 font-semibold ${result.confidence === 'high' ? 'bg-emerald-500/15 text-emerald-300' : result.confidence === 'medium' ? 'bg-amber-500/15 text-amber-300' : 'bg-red-500/15 text-red-300'}`}>Уверенность: {confidence}</span><span className="rounded-full bg-background px-2.5 py-1 text-text-secondary">Согласовано: {result.evidence.approvedCount} · Черновики: {result.evidence.draftCount}</span></div>
                             </> : <p className="mt-4 text-sm leading-6 text-text-secondary">Заполните параметры и нажмите «Рассчитать стоимость».</p>}
                         </div>
 
-                        {result && !isCalculating && !error && <div className="divide-y divide-border">
+                        {result && !isCalculating && !pendingPileChange && !error && <div className="divide-y divide-border">
                             {variants.length > 0 && <div className="p-5 sm:p-6">
                                 <div className="mb-4">
                                     <h2 className="font-bold">Три варианта дома</h2>

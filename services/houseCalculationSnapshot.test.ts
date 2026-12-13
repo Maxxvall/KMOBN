@@ -45,8 +45,8 @@ describe('house calculation snapshot', () => {
 
         expect(snapshot).toMatchObject({
             schemaVersion: 1,
-            calculationRulesVersion: 1,
-            scopeRulesVersion: 1,
+            calculationRulesVersion: 2,
+            scopeRulesVersion: 2,
             input: { area: 80, package: 'box' },
             result: { sourceEstimateId: 'source', sourceEstimateNumber: 'SRC-1', base: result.base },
         });

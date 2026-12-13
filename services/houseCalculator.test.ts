@@ -419,6 +419,139 @@ describe('houseCalculator reference and packages', () => {
     });
 });
 
+describe('house geometry in a priced estimate', () => {
+    const geometry = (count: number): NonNullable<HouseCalculatorInput['geometry']> => ({
+        length: 10, width: 8, floors: 1, floorHeight: 2.8, partitionLength: 20, openingsArea: 10,
+        roofShape: 'gable', roofPitchDegrees: 30, roofOverhang: 0.5, foundation: { type: 'piles', count },
+    });
+    const foundation = (name: string, unit: string, price: number, subgroup = EstimateSubgroup.MATERIALS) =>
+        item({ id: name, name, unit, price, quantity: 10, total: price * 10, subgroup, category: EstimateCategory.FOUNDATION });
+    const slab = [
+        foundation('Бетон для плиты', 'м³', 6000),
+        foundation('Заливка фундаментной плиты', 'м³', 1500, EstimateSubgroup.WORKS),
+    ];
+    const piles = [
+        foundation('Сваи винтовые', 'шт.', 3000),
+        foundation('Монтаж свай', 'шт', 500, EstimateSubgroup.WORKS),
+    ];
+    const calculate = (estimates: Estimate[], count: number) =>
+        calculateHouseEstimate(input({ estimates, area: 80, package: 'box', geometry: geometry(count) }));
+
+    it('keeps only priced per-pile rows and applies the entered count to supply and installation', () => {
+        const source = estimate({ area: 80, items: [...slab, ...piles] });
+        const before = JSON.stringify(source);
+        for (const count of [20, 50]) {
+            const result = calculate([source], count);
+            expect(result.items.map(row => [row.name, row.quantity])).toEqual(piles.map(row => [row.name, count]));
+            expect(result.base).toBe(3500 * count);
+            expect(result.scope?.find(row => row.id === 'foundation')?.status).toBe('included');
+        }
+        expect(JSON.stringify(source)).toBe(before);
+    });
+
+    it('skips incompatible supplements and never counts an unpriced or unrelated pile line as a rate', () => {
+        const primary = estimate({ area: 80, items: slab });
+        const wrong = estimate({ id: 'wrong', estimateNumber: 'wrong', area: 81, items: [
+            ...slab, foundation('Свая', 'шт', 0), foundation('Сварка', 'шт', 1500),
+            foundation('Свайное поле', 'комплект', 60000), foundation('Оголовок сваи', 'шт', 600),
+            { ...piles[1], isActualOnly: true }, { ...piles[0], name: 'Сваи террасы' },
+        ] });
+        const partial = calculate([primary, wrong], 20);
+        expect(partial.items).toHaveLength(0);
+        expect(partial.scope?.find(row => row.id === 'foundation')?.status).toBe('needs-clarification');
+        expect(partial.warnings.join(' ')).toMatch(/сва[йи].*расцен|расцен.*сва[йи]/i);
+        const valid = estimate({ id: 'valid', estimateNumber: 'valid', area: 95, items: piles });
+        expect(calculate([primary, wrong, valid], 20).base).toBe(70_000);
+    });
+
+    it('marks partial rates and does not infer a pile count from floor area', () => {
+        const source = estimate({ items: [item(), piles[0]] });
+        const result = calculate([source], 20);
+        expect(result.scope?.find(row => row.id === 'foundation')).toMatchObject({ status: 'partial', total: 60_000 });
+        expect(result.warnings.join(' ')).toMatch(/монтаж свай/i);
+        const areaOnly = calculateHouseEstimate(input({ estimates: [source, estimate({ id: 'other', estimateNumber: '2', area: 180, items: slab })], area: 100, floors: 2 }));
+        expect(areaOnly.items.some(row => row.category === EstimateCategory.FOUNDATION)).toBe(false);
+        expect(areaOnly.warnings.join(' ')).toMatch(/количество свай/i);
+        for (const count of [0, 1.5, Number.NaN]) expect(() => calculate([source], count)).toThrow(/количество свай/i);
+    });
+
+    it('does not multiply an ambiguous split of pile types or mistake bundled work for a unit rate', () => {
+        const source = estimate({ area: 80, items: [
+            ...piles, foundation('Свая винтовая другого размера', 'шт', 4500),
+        ] });
+        const result = calculate([source], 20);
+        expect(result.scope?.find(row => row.id === 'foundation')).toMatchObject({ status: 'partial', total: 10_000 });
+        expect(result.foundationNotice).toMatch(/расцен.*сваи/i);
+        const bundle = estimate({ items: [foundation('Свая с монтажом', 'шт', 3500), piles[1]] });
+        expect(calculate([bundle], 20).scope?.find(row => row.id === 'foundation')?.status).not.toBe('included');
+    });
+
+    it('excludes concrete assigned to the foundation by its note without removing unrelated concrete', () => {
+        const concrete = item({ id: 'concrete', name: 'Бетон М300', note: 'Для фундамента',
+            category: EstimateCategory.GENERAL, unit: 'м³', quantity: 10, price: 6000, total: 60000 });
+        const withPiles = calculate([estimate({ area: 80, items: [...piles, concrete] })], 20);
+        expect(withPiles.base).toBe(70_000);
+        const withoutPiles = calculate([estimate({ area: 80, items: [concrete] })], 20);
+        expect(withoutPiles.base).toBe(0);
+        expect(withoutPiles.foundationNotice).toMatch(/расцен.*сваи/i);
+        const steps = { ...concrete, note: 'Для лестницы, не для фундамента' };
+        expect(calculate([estimate({ area: 80, items: [...piles, steps] })], 20).base).toBe(130_000);
+    });
+
+    it.each(['Наконечник сваи', 'Удлинитель сваи', 'Заглушка сваи'])('does not treat %s as a pile', name => {
+        const result = calculate([estimate({ items: [foundation(name, 'шт', 600), piles[1]] })], 20);
+        expect(result.scope?.find(row => row.id === 'foundation')).toMatchObject({ status: 'partial', total: 10_000 });
+        expect(result.foundationNotice).toMatch(/расцен.*сваи/i);
+    });
+
+    it('requires a rate for installation of the pile itself', () => {
+        const cap = foundation('Монтаж заглушки сваи', 'шт', 200, EstimateSubgroup.WORKS);
+        const result = calculate([estimate({ items: [piles[0], cap] })], 20);
+        expect(result.scope?.find(row => row.id === 'foundation')).toMatchObject({ status: 'partial', total: 60_000 });
+        expect(result.foundationNotice).toMatch(/монтаж свай/i);
+    });
+
+    it.each(['Свая+монтаж', 'Свая винтовая с доставкой и монтажом', 'Свая с установкой'])('does not charge installation twice for %s', name => {
+        const result = calculate([estimate({ items: [foundation(name, 'шт', 3500), piles[1]] })], 20);
+        expect(result.scope?.find(row => row.id === 'foundation')).toMatchObject({ status: 'partial', total: 10_000 });
+        expect(result.foundationNotice).toMatch(/расцен.*сваи/i);
+    });
+
+    it('respects installation bundled in a note without excluding a supply-only rate', () => {
+        const bundled = { ...piles[0], note: 'С монтажом', price: 3500, total: 35_000 };
+        expect(calculate([estimate({ items: [bundled, piles[1]] })], 20).foundationNotice).toMatch(/расцен.*сваи/i);
+        const supply = { ...piles[0], name: 'Винтовые сваи Ø108', note: 'Без монтажа' };
+        const install = { ...piles[1], name: 'Установка винтовых свай' };
+        expect(calculate([estimate({ items: [supply, install] })], 20).base).toBe(70_000);
+    });
+
+    it('keeps a concrete slab distinct from piles and from other cubic materials', () => {
+        const source = estimate({ area: 80, items: [...slab, ...piles, foundation('Песок', 'м³', 700)] });
+        const result = calculateHouseEstimate(input({
+            estimates: [source], area: 80, package: 'box',
+            geometry: { ...geometry(20), foundation: { type: 'slab', thickness: 0.25 } },
+        }));
+        expect(result.items.map(row => [row.name, row.quantity])).toEqual([
+            ['Бетон для плиты', 20], ['Заливка фундаментной плиты', 20], ['Песок', 10],
+        ]);
+    });
+
+    it('separates floor, ceiling, roof slopes and walls in combined catalogue sections', () => {
+        const surface = (name: string, category: EstimateCategory) =>
+            item({ id: name, name, unit: 'м²', quantity: 80, price: 1000, total: 80_000, category });
+        const rows = [
+            surface('Утепление пола', EstimateCategory.GRILLAGE),
+            surface('Утепление потолка', EstimateCategory.ROOF),
+            surface('Монтаж кровли', EstimateCategory.ROOF),
+            surface('Утепление фасада', EstimateCategory.WALLS),
+        ];
+        const result = calculateHouseEstimate(input({ estimates: [estimate({ area: 80, items: rows })], area: 80, geometry: geometry(20) }));
+        expect(result.items.slice(0, 4).map(row => row.quantity)).toEqual([80, 80, 114.32, 90.8]);
+        expect(result.scope?.find(row => row.id === 'roof')).toMatchObject({ itemCount: 1, total: 114_320 });
+        expect(result.scope?.find(row => row.id === 'insulation')).toMatchObject({ itemCount: 3, total: 250_800 });
+    });
+});
+
 describe('houseCalculator financials and failures', () => {
     it('separates direct costs and applies overhead, margin, reserve, discount, and tax', () => {
         const source = estimate({
