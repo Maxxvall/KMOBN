@@ -4,6 +4,8 @@ import { Tabs } from './ui/tabs';
 import type { CustomSectionId, SectionId } from '../types';
 import { getConflictRemovedLabelNames, normalizeSectionName } from '../services/estimateSections';
 import { useEstimateSections } from '../contexts/EstimateSectionsContext';
+import { sectionSyncMessage } from '../services/clientBuild';
+import { isSupabaseConfigured } from '../services/supabase';
 
 type FormState = { mode: 'add' } | { mode: 'rename'; id: CustomSectionId; initial: string };
 
@@ -177,7 +179,9 @@ const EstimateSectionsSettings: React.FC = () => {
           <span className="sr-only">Поиск разделов</span>
           <input value={search} disabled={Boolean(orderDraft)} onChange={event => setSearch(event.target.value)} placeholder={orderDraft ? 'Поиск недоступен при сортировке' : 'Найти раздел'} className="min-h-11 w-full rounded-lg border border-border bg-background px-3 text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-60" />
         </label>
-        <span className="text-xs text-text-secondary">{pending ? 'Сохранено на устройстве · ожидает синхронизации' : typeof navigator !== 'undefined' && !navigator.onLine ? 'Сохранено на устройстве' : 'Синхронизировано'}</span>
+        <span className="text-xs text-text-secondary">
+          {sectionSyncMessage(isSupabaseConfigured(), pending, typeof navigator === 'undefined' || navigator.onLine)}
+        </span>
       </div>
 
       {error && <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-300">{error}</div>}

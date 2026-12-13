@@ -162,7 +162,7 @@ const Header: React.FC<HeaderProps> = ({
     }, [closeDrawer, isDrawerOpen]);
 
     const isMoreActive = MORE_TABS.some(tab => tab.view === currentView);
-    const versionLabel = isElectron ? (appVersion ? `v${appVersion}` : 'версия загружается') : 'Веб-версия';
+    const versionLabel = isElectron ? (appVersion ? `v${appVersion}` : 'версия загружается') : `Веб-версия v${import.meta.env.KMOBN_VERSION}`;
     const logoUrl = `${import.meta.env.BASE_URL}navigation-logo.png`;
 
     return (

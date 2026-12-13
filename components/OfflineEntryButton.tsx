@@ -57,7 +57,7 @@ const OfflineEntryButton: React.FC<Props> = ({ account, lastPreparedAt, hint, hi
                         {account ? accountLabel(account) : 'Локальный режим'}
                     </span>
                     <span className="mt-1 block text-xs leading-5 text-text-secondary">
-                        {!account ? 'Данные сохраняются на этом устройстве.'
+                        {!account ? 'Без ранее подключённого профиля сохранить смету нельзя.'
                             : Number.isFinite(time) ? <>Копия на <time dateTime={lastPreparedAt ?? undefined}>{dateFormat.format(time)}</time></>
                             : hint ? 'Дата полной копии не подтверждена.' : 'Дата копии неизвестна.'}
                     </span>

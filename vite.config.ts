@@ -1,17 +1,22 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
+import { readFileSync } from 'node:fs';
+import { assertClientBuild } from './services/clientBuild';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   const isElectron = mode.startsWith('electron');
+  if (command === 'build') assertClientBuild(mode, loadEnv(mode, __dirname, 'VITE_'));
+  const { version } = JSON.parse(readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
   
   return {
     base: isElectron ? './' : '/',
+    define: { 'import.meta.env.KMOBN_VERSION': JSON.stringify(version) },
     server: {
       port: 3000,
       host: '0.0.0.0',

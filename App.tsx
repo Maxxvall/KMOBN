@@ -34,6 +34,8 @@ import { addEstimateLabel, renameEstimateLabel, deleteEstimateLabel, addUserEsti
 import type { CacheTableKey } from './services/indexedDbCache';
 import type { PendingChange } from './services/offlineQueue';
 import supabase, { isSupabaseConfigured } from './services/supabase';
+import { hasOpenRouterKey } from './services/aiConfig';
+import { clientAccessMessage } from './services/clientBuild';
 import { useDebouncedSave } from './hooks/useDebouncedSave';
 import { useEstimateCrud } from './hooks/useEstimateCrud';
 import { normalizeEstimateChains } from './services/estimateLifecycle';
@@ -209,6 +211,7 @@ const createInitialAuthState = (): AuthState => ({
 
 const App: React.FC = () => {
     const useSupabaseAuth = isSupabaseConfigured();
+    const accessMessage = clientAccessMessage(useSupabaseAuth, hasOpenRouterKey());
     const [authState, setAuthState] = useState(createInitialAuthState);
     const [uiState, setUiState] = useState(initialUiState);
     const [editorState, setEditorState] = useState(initialEditorState);
@@ -1261,23 +1264,19 @@ const App: React.FC = () => {
     }, [setSync]);
 
     useEffect(() => {
+        if (!useSupabaseAuth) return;
         const handleOnline = () => showToast('Соединение восстановлено', 'success');
-        const handleOffline = () => showToast('Нет соединения. Данные будут синхронизированы позже', 'info', 0);
+        const handleOffline = () => {
+            setOfflineMode(true);
+            showToast('Нет соединения. Для синхронизации нужен интернет.', 'info', 0);
+        };
         window.addEventListener('online', handleOnline);
         window.addEventListener('offline', handleOffline);
         return () => {
             window.removeEventListener('online', handleOnline);
             window.removeEventListener('offline', handleOffline);
         };
-    }, [showToast]);
-
-    useEffect(() => {
-        const handleOffline = () => setOfflineMode(true);
-        window.addEventListener('offline', handleOffline);
-        return () => {
-            window.removeEventListener('offline', handleOffline);
-        };
-    }, [setOfflineMode]);
+    }, [showToast, setOfflineMode, useSupabaseAuth]);
 
     // Единственный глобальный хоткей приложения: Ctrl/Cmd+K открывает и закрывает
     // палитру команд. Правило клавиши дублирует isCommandPaletteShortcut из
@@ -2202,7 +2201,7 @@ const App: React.FC = () => {
             offlineAvailable: offlineEntry.available,
             account: entryUser,
             lastPreparedAt: offlineEntry.lastPreparedAt,
-            hint: offlineEntry.hint,
+            hint: [offlineEntry.hint, accessMessage].filter(Boolean).join(' '),
             onOfflineMode: handleEnterOfflineMode,
         };
         return (
@@ -2210,7 +2209,7 @@ const App: React.FC = () => {
             <div className="min-h-screen bg-background text-text-primary">
                 <div inert={showLoginModal}>
                     <LandingPage>
-                        <EntryActions {...entryActions} onOpenLogin={() => setShowLoginModal(true)} />
+                        <EntryActions {...entryActions} onOpenLogin={useSupabaseAuth ? () => setShowLoginModal(true) : undefined} />
                     </LandingPage>
                 </div>
                 {showLoginModal && (
@@ -2264,7 +2263,7 @@ const App: React.FC = () => {
                 onUserNameClick={handleOpenPasswordChange}
                 onProfileClick={() => setIsProfileModalOpen(true)}
                 isElectron={!!window.electronAPI?.isElectron}
-                mobileStatus={(
+                mobileStatus={useSupabaseAuth && (
                     <StatusIndicators
                         compact
                         isOnline={offlineSync.isOnline}
@@ -2284,7 +2283,9 @@ const App: React.FC = () => {
             />
             {offlineModeRaw && (
                 <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-center text-sm text-amber-300">
-                    Оффлайн-режим — данные сохраняются локально. Синхронизация будет выполнена при восстановлении связи.
+                    {useSupabaseAuth
+                        ? 'Офлайн-режим. Изменения сохраняются на устройстве и будут отправлены после восстановления связи.'
+                        : accessMessage}
                 </div>
             )}
             {appUpdateInfo && (
@@ -2305,7 +2306,7 @@ const App: React.FC = () => {
                     }}
                 />
             )}
-            <div className="fixed bottom-4 left-4 z-50 hidden lg:block">
+            {useSupabaseAuth && <div className="fixed bottom-4 left-4 z-50 hidden lg:block">
                 <StatusIndicators
                     isOnline={offlineSync.isOnline}
                     isAppShellReady={offlineSync.isAppShellReady}
@@ -2320,7 +2321,7 @@ const App: React.FC = () => {
                     onSync={offlineSync.syncNow}
                     onPendingChangesClick={() => setIsOfflineChangesOpen(true)}
                 />
-            </div>
+            </div>}
             <main className="p-2 sm:p-4 md:p-6 max-w-8xl mx-auto pb-24 lg:pb-6">
                 {isLoading ? (
                     <AppLoadingSkeleton />
